@@ -46,7 +46,7 @@ impl MegaManagerApp {
                         div()
                             .text_sm()
                             .text_color(Palette::ink_secondary())
-                            .child("Automate keepalive heartbeats, quota checks, and health checks while MegaPulse is open, or schedule headless CLI runs via Windows Task Scheduler."),
+                            .child("Automate keepalive heartbeats, quota checks, and health checks while MEGA Pulse is open, or schedule headless CLI runs via Windows Task Scheduler."),
                     ),
             )
             // 1-Click Windows Task Scheduler Card (Refresh All Due Accounts)

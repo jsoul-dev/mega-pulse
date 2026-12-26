@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/logo/megapulse-app-icon.svg" alt="MegaPulse Logo" width="96" height="96" />
+<img src="assets/logo/megapulse-app-icon.svg" alt="MEGA Pulse Logo" width="96" height="96" />
 
-# MegaPulse
+# MEGA Pulse
 
 **Native Rust + GPUI Windows desktop manager, keepalive heartbeat daemon, direct remote file browser, and WinFsp drive mounter for MEGA.nz accounts.**
 
@@ -15,13 +15,13 @@
 
 ---
 
-## Why MegaPulse?
+## Why MEGA Pulse?
 
-Free MEGA.nz accounts are flagged for inactivity data deletion after ~90 days without login or file activity. **MegaPulse** keeps all of your MEGA accounts fresh automatically using MEGA's official **MEGAcmd** SDK — while giving you a fast, GPU-accelerated native Windows workspace to browse remote files, mount drives locally with **WinFsp**, transfer files, and migrate encrypted account vaults across PCs without Electron/WebView overhead or an always-running MEGAsync daemon.
+Free MEGA.nz accounts are flagged for inactivity data deletion after ~90 days without login or file activity. **MEGA Pulse** keeps all of your MEGA accounts fresh automatically using MEGA's official **MEGAcmd** SDK — while giving you a fast, GPU-accelerated native Windows workspace to browse remote files, mount drives locally with **WinFsp**, transfer files, and migrate encrypted account vaults across PCs without Electron/WebView overhead or an always-running MEGAsync daemon.
 
 ## Features
 
-- **Keepalive Heartbeat Engine**: Logs in via official `MEGAclient.exe` over fail-closed HTTPS, checks storage quota, uploads a ~64 B timestamp heartbeat into `/mega-keepalive`, verifies it, permanently deletes it (`rm -f`, bypassing Rubbish Bin), and logs out cleanly — never touching user files.
+- **Keepalive Heartbeat Engine**: Logs in via official `MEGAclient.exe` over fail-closed HTTPS, checks storage quota, uploads a ~64 B timestamp heartbeat into `/mega-pulse`, verifies it, permanently deletes it (`rm -f`, bypassing Rubbish Bin), and logs out cleanly — never touching user files.
 - **Multi-Account Dashboard & Reordering**: Aggregate storage pool, Fresh / Due Soon / Overdue health pills, drag-free `↑` / `↓` persisted ordering, per-account enable switches, custom maintenance folders, warning thresholds, and best-account auto-selection.
 - **Direct Remote File Browser & WinFsp Mounts**: Browse folders, search, create folders, upload/download with configurable collision strategies (`Auto-rename`, `Replace`, `Skip`), rename, permanently delete (with confirmation), create/revoke public links, and mount/unmount MEGA folders as local Windows drives via WinFsp (with active-mount session-switch warnings).
 - **1-Click Windows Task Scheduler**: Built-in toggle (`Monthly` / `Weekly` / `Daily`) registering a hardened current-user XML task (battery-safe, catches up missed runs on wake, waits for network, detects moved `.exe` paths or paused tasks, and offers 1-click **Run Task Now**).
@@ -33,7 +33,7 @@ Free MEGA.nz accounts are flagged for inactivity data deletion after ~90 days wi
 
 ## Prerequisites
 
-1. Install MEGA's official **MEGAcmd** from [mega.io/cmd](https://mega.io/cmd). MegaPulse automatically detects `MEGAclient.exe` in `%LOCALAPPDATA%\MEGAcmd\` (or `PATH`, or via `MEGA_CLIENT_PATH`).
+1. Install MEGA's official **MEGAcmd** from [mega.io/cmd](https://mega.io/cmd). MEGA Pulse automatically detects `MEGAclient.exe` in `%LOCALAPPDATA%\MEGAcmd\` (or `PATH`, or via `MEGA_CLIENT_PATH`).
 2. *(Optional, for local drive mounting)* Keep **WinFsp** enabled in the MEGAcmd installer (or install from [winfsp.dev](https://winfsp.dev)).
 
 ---
@@ -44,7 +44,7 @@ Download the latest build from [**GitHub Releases**](https://github.com/jsoul-de
 
 | Distribution | File | Best For |
 | --- | --- | --- |
-| **Windows Installer (Per-User, No UAC)** | `mega-pulse-vX.Y.Z-windows-x64-setup.exe` | Start Menu shortcut, Installed Apps uninstaller, seamless 1-click in-app auto-updates in `%LOCALAPPDATA%\Programs\MegaPulse` |
+| **Windows Installer (Per-User, No UAC)** | `mega-pulse-vX.Y.Z-windows-x64-setup.exe` | Start Menu shortcut, Installed Apps uninstaller, seamless 1-click in-app auto-updates in `%LOCALAPPDATA%\Programs\MEGA Pulse` |
 | **Portable ZIP** | `mega-pulse-vX.Y.Z-windows-x64-portable.zip` | Unzip anywhere writable and run `mega-pulse.exe` directly — supports 1-click in-app auto-updates too |
 
 Verify downloads anytime with `SHA256SUMS.txt`:
@@ -55,13 +55,13 @@ Get-FileHash .\mega-pulse-v1.0.0-windows-x64-portable.zip -Algorithm SHA256
 
 ### Upgrading from legacy `mega-keepalive`
 
-MegaPulse automatically migrates `%APPDATA%\mega-keepalive\state.json` → `%APPDATA%\mega-pulse\state.json` and transparently migrates saved Windows Credential Manager entries (`mega-keepalive` → `mega-pulse`) on first launch. Your existing accounts keep working without re-entering passwords.
+MEGA Pulse automatically migrates `%APPDATA%\mega-keepalive\state.json` → `%APPDATA%\mega-pulse\state.json` and transparently migrates saved Windows Credential Manager entries (`mega-keepalive` → `mega-pulse`) on first launch. Your existing accounts keep working without re-entering passwords.
 
 ---
 
 ## Headless CLI Usage
 
-MegaPulse includes a headless CLI mode used by Windows Task Scheduler (stdout/stderr attach automatically to your parent terminal when CLI flags are passed):
+MEGA Pulse includes a headless CLI mode used by Windows Task Scheduler (stdout/stderr attach automatically to your parent terminal when CLI flags are passed):
 
 ```powershell
 # Refresh all enabled accounts sequentially (2s inter-account delay)
@@ -108,4 +108,4 @@ Output binary: `target\release\mega-pulse.exe` (with `assets/app.ico` embedded v
 
 ## License
 
-Licensed under the [MIT License](./LICENSE). MegaPulse is an independent open-source project and is not affiliated with or endorsed by MEGA Limited.
+Licensed under the [MIT License](./LICENSE). MEGA Pulse is an independent open-source project and is not affiliated with or endorsed by MEGA Limited.

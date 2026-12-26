@@ -64,7 +64,7 @@ fn default_warn_days() -> u32 {
     30
 }
 fn default_folder() -> String {
-    "mega-keepalive".to_string()
+    crate::state::DEFAULT_MAINTENANCE_FOLDER.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,7 +277,7 @@ fn read_envelope(path: &Path) -> Result<BackupEnvelope> {
         ));
     }
     serde_json::from_slice(&raw).context(
-        "File is not a valid MegaPulse backup (.megapulse encrypted vault or config-only JSON).",
+        "File is not a valid MEGA Pulse backup (.megapulse encrypted vault or config-only JSON).",
     )
 }
 
@@ -439,7 +439,7 @@ pub fn import_backup_file(
         };
         let folder = normalize_remote_folder(&exp.maintenance_folder)
             .map(|f| f.trim_start_matches('/').to_string())
-            .unwrap_or_else(|_| "mega-keepalive".to_string());
+            .unwrap_or_else(|_| crate::state::DEFAULT_MAINTENANCE_FOLDER.to_string());
 
         let mut rec = AccountRecord::new(exp.email.clone(), exp.label.clone(), totp_s.is_some());
         rec.is_enabled = exp.is_enabled;

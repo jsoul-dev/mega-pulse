@@ -16,11 +16,11 @@ Windows users managing one or more free MEGA.nz accounts who want one fast, ligh
 
 ## Product Purpose
 
-**MegaPulse** (`mega-pulse`) combines reliable multi-account keepalive automation with direct cloud file management, encrypted account migration, and seamless updates in a single standalone Windows executable.
+**MEGA Pulse** (`mega-pulse`) combines reliable multi-account keepalive automation with direct cloud file management, encrypted account migration, and seamless updates in a single standalone Windows executable.
 
 ## Brand Commitments
 
-- **Name**: **MegaPulse** (repo & binary: `mega-pulse` / `mega-pulse.exe`).
+- **Name**: **MEGA Pulse** (repo & binary: `mega-pulse` / `mega-pulse.exe`).
 - **Mark**: **Pulse Cloud** (`assets/logo/megapulse-symbol-color.svg`, `assets/logo/megapulse-app-icon.svg`, `assets/app.ico`) — a geometric cloud monolith sliced cleanly across its equator by a negative-space heartbeat wave.
 - **Voice**: Direct, calm, operational — errors state what happened and how to recover.
 - **Identity constraint**: Apple-inspired dark layered charcoal/vibrancy palette (`#0B0D11` canvas, `#161A23` / `#1C212C` elevated cards, crisp `1px` `#252B38` borders, WCAG AA `#8492A8` muted ink), MEGA crimson (`#CF2432`) reserved for the brand mark and destructive confirmations, Apple system blue (`#1E6BE6`) primary actions, emerald/amber/red status pills paired with explicit text labels, and auto-hiding overlay scrollbars with generous `38px` right gutter padding.

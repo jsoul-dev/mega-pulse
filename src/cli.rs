@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[command(
     name = "mega-pulse",
     version,
-    about = "MegaPulse — Native MEGA.nz multi-account manager, file browser, WinFsp mounter, and keepalive daemon"
+    about = "MEGA Pulse — Native MEGA.nz multi-account manager, file browser, WinFsp mounter, and keepalive daemon"
 )]
 pub struct CliArgs {
     /// Run a headless refresh across enabled accounts without opening the desktop window.

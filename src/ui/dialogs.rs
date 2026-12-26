@@ -130,11 +130,12 @@ impl MegaManagerApp {
                 .masked(true)
         });
         let folder_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("mega-keepalive");
+            let mut st =
+                InputState::new(window, cx).placeholder(crate::state::DEFAULT_MAINTENANCE_FOLDER);
             let val = editing
                 .as_ref()
                 .map(|a| a.effective_folder().to_string())
-                .unwrap_or_else(|| "mega-keepalive".to_string());
+                .unwrap_or_else(|| crate::state::DEFAULT_MAINTENANCE_FOLDER.to_string());
             st.set_value(val, window, cx);
             st
         });
@@ -479,7 +480,7 @@ impl MegaManagerApp {
                         .text_sm()
                         .text_color(Palette::ink_secondary())
                         .child(format!(
-                            "Remove '{name}' ({email}) from MegaPulse? Its saved password and TOTP secret will be deleted from Windows Credential Manager."
+                            "Remove '{name}' ({email}) from MEGA Pulse? Its saved password and TOTP secret will be deleted from Windows Credential Manager."
                         ))
                         .child("Your remote MEGA.nz account and cloud files are not affected."),
                 )
@@ -1059,7 +1060,7 @@ impl MegaManagerApp {
                             };
                             let Some(handle) = rfd::AsyncFileDialog::new()
                                 .set_title(if is_enc {
-                                    "Save Encrypted MegaPulse Vault"
+                                    "Save Encrypted MEGA Pulse Vault"
                                 } else {
                                     "Save Config-Only Backup (No Passwords)"
                                 })
@@ -1149,7 +1150,7 @@ impl MegaManagerApp {
             let current_err = modal_error.read(cx).clone();
 
             dialog
-                .title("Decrypt MegaPulse Vault Backup")
+                .title("Decrypt MEGA Pulse Vault Backup")
                 .confirm()
                 .w(px(450.0))
                 .child(

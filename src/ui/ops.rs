@@ -767,9 +767,9 @@ impl MegaManagerApp {
         {
             window.push_notification(
                 Notification::success(if enabled {
-                    "MegaPulse will start with Windows."
+                    "MEGA Pulse will start with Windows."
                 } else {
-                    "Removed MegaPulse from Windows startup."
+                    "Removed MEGA Pulse from Windows startup."
                 }),
                 cx,
             );

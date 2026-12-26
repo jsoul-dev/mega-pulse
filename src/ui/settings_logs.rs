@@ -245,7 +245,7 @@ impl MegaManagerApp {
                                         div()
                                             .text_xs()
                                             .text_color(Palette::ink_muted())
-                                            .child("Launch MegaPulse automatically when you sign in to Windows."),
+                                            .child("Launch MEGA Pulse automatically when you sign in to Windows."),
                                     ),
                             )
                             .child(
@@ -281,7 +281,7 @@ impl MegaManagerApp {
                                         div()
                                             .text_xs()
                                             .text_color(Palette::ink_muted())
-                                            .child("Keep a MegaPulse icon in the system tray and hide to tray instead of quitting when closing the window."),
+                                            .child("Keep a MEGA Pulse icon in the system tray and hide to tray instead of quitting when closing the window."),
                                     ),
                             )
                             .child(
@@ -337,7 +337,7 @@ impl MegaManagerApp {
                                                     ),
                                                 }
                                             } else {
-                                                "Automatically refresh due accounts in the background even when MegaPulse is closed (battery-safe, catches up missed runs).".to_string()
+                                                "Automatically refresh due accounts in the background even when MEGA Pulse is closed (battery-safe, catches up missed runs).".to_string()
                                             }),
                                     ),
                             )
@@ -427,9 +427,9 @@ impl MegaManagerApp {
                                                 let tx = app.event_tx.clone();
                                                 app.rt.spawn(async move {
                                                     let Some(handle) = rfd::AsyncFileDialog::new()
-                                                        .set_title("Import MegaPulse Vault or Config")
+                                                        .set_title("Import MEGA Pulse Vault or Config")
                                                         .add_filter(
-                                                            "MegaPulse Backup",
+                                                            "MEGA Pulse Backup",
                                                             &["megapulse", "json"],
                                                         )
                                                         .pick_file()
@@ -957,11 +957,11 @@ impl MegaManagerApp {
                                             updater::GITHUB_REPO
                                         ),
                                         UpdateUiState::Available(u) => format!(
-                                            "MegaPulse v{} is ready to download and verify via SHA-256.",
+                                            "MEGA Pulse v{} is ready to download and verify via SHA-256.",
                                             u.version
                                         ),
                                         UpdateUiState::ReadyToRestart(s) => format!(
-                                            "MegaPulse v{} verified. Click Restart & Install v{} for a seamless update.",
+                                            "MEGA Pulse v{} verified. Click Restart & Install v{} for a seamless update.",
                                             s.version, s.version
                                         ),
                                         UpdateUiState::Error(_) => format!(

@@ -258,10 +258,14 @@ impl MegaManagerApp {
             Err(err) => (AppState::default(), Some(err.to_string())),
         };
 
-        // Reconcile any transfers left in Running state from an interrupted session.
-        if state_load_error.is_none() && state.reconcile_interrupted_transfers() > 0 {
+        // Reconcile interrupted transfers and migrate legacy `mega-keepalive` default folder.
+        if state_load_error.is_none()
+            && (state.reconcile_interrupted_transfers() > 0
+                || state.migrate_legacy_maintenance_folders() > 0)
+        {
             if let Ok((fresh, ())) = store.update(|s| {
                 s.reconcile_interrupted_transfers();
+                s.migrate_legacy_maintenance_folders();
                 Ok(())
             }) {
                 state = fresh;
@@ -586,7 +590,7 @@ impl MegaManagerApp {
                     self.update_state = UpdateUiState::Available(avail);
                     window.push_notification(
                         Notification::info(format!(
-                            "MegaPulse v{ver} is available — open Settings → Software Updates to install."
+                            "MEGA Pulse v{ver} is available — open Settings → Software Updates to install."
                         )),
                         cx,
                     );
@@ -596,7 +600,7 @@ impl MegaManagerApp {
                         self.update_state = UpdateUiState::UpToDate;
                         window.push_notification(
                             Notification::success(format!(
-                                "MegaPulse v{} is up to date.",
+                                "MEGA Pulse v{} is up to date.",
                                 env!("CARGO_PKG_VERSION")
                             )),
                             cx,
@@ -619,7 +623,7 @@ impl MegaManagerApp {
                     self.update_state = UpdateUiState::ReadyToRestart(staged);
                     window.push_notification(
                         Notification::success(format!(
-                            "MegaPulse v{ver} verified (SHA-256) and ready. Click Restart & Install v{ver}."
+                            "MEGA Pulse v{ver} verified (SHA-256) and ready. Click Restart & Install v{ver}."
                         )),
                         cx,
                     );

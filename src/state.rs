@@ -17,7 +17,7 @@ pub const MAX_HISTORY_ENTRIES: usize = 200;
 pub const MAX_TRANSFER_ENTRIES: usize = 100;
 pub const DEFAULT_WARNING_DAYS: u32 = 30;
 pub const OVERDUE_THRESHOLD_DAYS: i64 = 60;
-pub const DEFAULT_MAINTENANCE_FOLDER: &str = "mega-keepalive";
+pub const DEFAULT_MAINTENANCE_FOLDER: &str = "mega-pulse";
 
 const LOCK_ACQUIRE_TIMEOUT: StdDuration = StdDuration::from_secs(5);
 const LOCK_STALE_AGE: StdDuration = StdDuration::from_secs(30);
@@ -479,6 +479,24 @@ impl AppState {
         fixed
     }
 
+    /// Migrates accounts still using the legacy `"mega-keepalive"` default maintenance folder
+    /// to `"mega-pulse"` while leaving custom user-chosen folders untouched.
+    pub fn migrate_legacy_maintenance_folders(&mut self) -> usize {
+        let mut count = 0;
+        for acc in &mut self.accounts {
+            if acc
+                .maintenance_folder
+                .trim()
+                .trim_matches('/')
+                .eq_ignore_ascii_case(LEGACY_APP_DIR_NAME)
+            {
+                acc.maintenance_folder = DEFAULT_MAINTENANCE_FOLDER.to_string();
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub fn find_account_mut(&mut self, id: Uuid) -> Option<&mut AccountRecord> {
         self.accounts.iter_mut().find(|a| a.id == id)
     }
@@ -544,7 +562,7 @@ impl AppState {
 
     pub fn export_sanitized_logs(&self, dest: &Path) -> Result<usize> {
         let mut buf = String::new();
-        buf.push_str("# MegaPulse — Sanitized Diagnostic Activity Log\n");
+        buf.push_str("# MEGA Pulse — Sanitized Diagnostic Activity Log\n");
         buf.push_str(&format!("# Exported: {}\n\n", Utc::now().to_rfc3339()));
         for entry in &self.history {
             buf.push_str(&format!(
@@ -619,7 +637,7 @@ impl FileLockGuard {
                     }
                     if Instant::now() >= deadline {
                         return Err(anyhow!(
-                            "Timed out waiting for state lock ({}). Close other MegaPulse processes and retry.",
+                            "Timed out waiting for state lock ({}). Close other MEGA Pulse processes and retry.",
                             lock_path.display()
                         ));
                     }

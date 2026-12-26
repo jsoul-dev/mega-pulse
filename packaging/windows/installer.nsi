@@ -1,5 +1,5 @@
-; MegaPulse Windows Installer Script (NSIS Modern UI 2)
-; Per-user install to %LOCALAPPDATA%\Programs\MegaPulse — zero UAC required,
+; MEGA Pulse Windows Installer Script (NSIS Modern UI 2)
+; Per-user install to %LOCALAPPDATA%\Programs\MEGA Pulse — zero UAC required,
 ; keeping the install directory writable for seamless 1-click in-app auto-updates.
 
 Unicode True
@@ -11,7 +11,7 @@ SetCompressor /SOLID lzma
 !include "LogicLib.nsh"
 !include "x64.nsh"
 
-!define PRODUCT_NAME "MegaPulse"
+!define PRODUCT_NAME "MEGA Pulse"
 !define PRODUCT_PUBLISHER "jsoul-dev"
 !define PRODUCT_WEB_SITE "https://github.com/jsoul-dev/mega-pulse"
 !define APP_EXE "mega-pulse.exe"
@@ -30,7 +30,7 @@ SetCompressor /SOLID lzma
 
 Name "${PRODUCT_NAME} ${VERSION}"
 OutFile "${OUTPUT_DIR}\mega-pulse-v${VERSION}-windows-x64-setup.exe"
-InstallDir "$LOCALAPPDATA\Programs\MegaPulse"
+InstallDir "$LOCALAPPDATA\Programs\MEGA Pulse"
 InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}" "InstallLocation"
 
 !define MUI_ICON "..\..\assets\app.ico"
@@ -163,7 +163,7 @@ FunctionEnd
 Section "Uninstall"
   Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
   Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCT_NAME}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MegaPulse"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
   ; Remove optional per-user Windows Task Scheduler keepalive task if installed
   nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /TN "MegaPulse Keepalive" /F'

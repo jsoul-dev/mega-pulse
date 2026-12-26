@@ -1,6 +1,6 @@
 # Design Rules (`DESIGN.md`)
 
-Project design taste rules for **MegaPulse** (Rust + GPUI). Every rule traces directly to explicit user feedback and confirmed decisions.
+Project design taste rules for **MEGA Pulse** (Rust + GPUI). Every rule traces directly to explicit user feedback and confirmed decisions.
 
 ## Color & Surfaces
 
@@ -15,7 +15,7 @@ Project design taste rules for **MegaPulse** (Rust + GPUI). Every rule traces di
   <!-- 2026-12-27: "some ui have problems" (screenshot of Files table header corner bleed) -->
 
 - **Use the Pulse Cloud brand mark (`assets/logo/megapulse-symbol-white.svg` & `assets/app.ico`) across the GPUI sidebar, README hero, and Windows `.exe` / taskbar / titlebar.**
-  Why: an original, zero-letter 100/100 audited geometric mark (cloud monolith sliced by a negative-space heartbeat) that communicates MegaPulse cleanly from 256 px down to 16 px.
+  Why: an original, zero-letter 100/100 audited geometric mark (cloud monolith sliced by a negative-space heartbeat) that communicates MEGA Pulse cleanly from 256 px down to 16 px.
   <!-- 2026-12-27: "create a more unique logo, don't lock yourself behine on these simple, letter kind of logos" + "woah i really liked C the pulse cloud" -->
 
 ## Spacing & layout

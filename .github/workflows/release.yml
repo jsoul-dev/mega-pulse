@@ -107,7 +107,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: MegaPulse ${{ steps.meta.outputs.tag }}
+          name: MEGA Pulse ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
           files: |
             release-artifacts/mega-pulse-*-windows-x64-portable.zip

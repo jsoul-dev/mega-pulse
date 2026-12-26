@@ -346,7 +346,7 @@ mod win32_tray {
             let mut tip = [0u16; 128];
             for (dst, src) in tip
                 .iter_mut()
-                .zip("MegaPulse — MEGA Keepalive & Manager".encode_utf16())
+                .zip("MEGA Pulse — MEGA Keepalive & Manager".encode_utf16())
             {
                 *dst = src;
             }
@@ -400,9 +400,9 @@ mod win32_tray {
                     self.menu_open.set(false);
                     return;
                 }
-                let open_lbl = to_wide_null("Open MegaPulse");
+                let open_lbl = to_wide_null("Open MEGA Pulse");
                 let refresh_lbl = to_wide_null("Refresh Due / All Accounts");
-                let quit_lbl = to_wide_null("Quit MegaPulse");
+                let quit_lbl = to_wide_null("Quit MEGA Pulse");
 
                 AppendMenuW(menu, MF_STRING, MENU_ID_OPEN as usize, open_lbl.as_ptr());
                 AppendMenuW(

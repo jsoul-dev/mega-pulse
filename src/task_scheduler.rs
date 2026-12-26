@@ -187,7 +187,7 @@ pub fn build_task_xml(exe_path: &str, cadence: TaskCadence, start_boundary: &str
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Automatically refreshes due MEGA.nz accounts via MegaPulse to prevent inactivity deletion.</Description>
+    <Description>Automatically refreshes due MEGA.nz accounts via MEGA Pulse to prevent inactivity deletion.</Description>
   </RegistrationInfo>
   <Triggers>
     <CalendarTrigger>

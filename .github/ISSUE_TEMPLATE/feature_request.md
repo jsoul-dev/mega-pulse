@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Suggest a new capability or UX improvement for MegaPulse
+about: Suggest a new capability or UX improvement for MEGA Pulse
 title: "[Feature]: "
 labels: ["enhancement"]
 ---

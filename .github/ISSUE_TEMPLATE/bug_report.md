@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a crash, UI defect, or unexpected behavior in MegaPulse
+about: Report a crash, UI defect, or unexpected behavior in MEGA Pulse
 title: "[Bug]: "
 labels: ["bug"]
 ---
@@ -9,7 +9,7 @@ labels: ["bug"]
 A concise description of what went wrong.
 
 ### Steps to Reproduce
-1. Launch MegaPulse (`v1.x.x`)
+1. Launch MEGA Pulse (`v1.x.x`)
 2. Go to ...
 3. Click ...
 
@@ -18,7 +18,7 @@ A concise description of what went wrong.
 - **Actual:**
 
 ### Environment
-- **MegaPulse Version:** (see Settings → Runtime & Diagnostics Info)
+- **MEGA Pulse Version:** (see Settings → Runtime & Diagnostics Info)
 - **Install Type:** Installer / Portable ZIP / Source Build
 - **Windows Version:** (e.g. Windows 11 24H2)
 - **MEGAcmd Installed:** Yes / No

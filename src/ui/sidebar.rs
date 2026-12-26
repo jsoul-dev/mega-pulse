@@ -71,7 +71,7 @@ impl MegaManagerApp {
                                         .text_sm()
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(Palette::ink_primary())
-                                        .child("MegaPulse"),
+                                        .child("MEGA Pulse"),
                                 ),
                             )
                             .child(truncated_line(

@@ -9,8 +9,9 @@ use thiserror::Error;
 use tokio::process::Command;
 use uuid::Uuid;
 
-pub const KEEPALIVE_FOLDER_NAME: &str = "mega-keepalive";
-pub const HEARTBEAT_PREFIX: &str = ".mega-keepalive-";
+pub const KEEPALIVE_FOLDER_NAME: &str = "mega-pulse";
+pub const HEARTBEAT_PREFIX: &str = ".mega-pulse-";
+pub const LEGACY_HEARTBEAT_PREFIX: &str = ".mega-keepalive-";
 pub const HEARTBEAT_SUFFIX: &str = ".txt";
 
 const CMD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -202,7 +203,7 @@ pub fn validate_remote_path(raw: &str) -> Result<String, RefreshError> {
     }
 }
 
-/// Normalizes and validates an account's maintenance folder (e.g. `mega-keepalive` -> `/mega-keepalive`).
+/// Normalizes and validates an account's maintenance folder (e.g. `mega-pulse` -> `/mega-pulse`).
 /// Never resolves to root `/` and rejects traversal, wildcards, backslashes, or leading `-`.
 pub fn normalize_remote_folder(raw: &str) -> Result<String, RefreshError> {
     let trimmed = raw.trim().trim_matches('/');
@@ -244,16 +245,23 @@ pub fn validate_mount_name(raw: &str) -> Result<String, RefreshError> {
     Ok(trimmed.to_string())
 }
 
-/// Strictly matches only heartbeat files created by this tool.
-/// User files are never matched, even if placed inside `/mega-keepalive`.
+/// Strictly matches only heartbeat files created by this tool (current `.mega-pulse-*.txt`
+/// or legacy `.mega-keepalive-*.txt`). User files are never matched, even if placed inside `/mega-pulse`.
 pub fn is_heartbeat_filename(name: &str) -> bool {
     if name.contains('/') || name.contains('\\') || name.contains('*') || name.contains('?') {
         return false;
     }
-    if !name.starts_with(HEARTBEAT_PREFIX) || !name.ends_with(HEARTBEAT_SUFFIX) {
+    if !name.ends_with(HEARTBEAT_SUFFIX) {
         return false;
     }
-    let middle = &name[HEARTBEAT_PREFIX.len()..name.len() - HEARTBEAT_SUFFIX.len()];
+    let prefix = if name.starts_with(HEARTBEAT_PREFIX) {
+        HEARTBEAT_PREFIX
+    } else if name.starts_with(LEGACY_HEARTBEAT_PREFIX) {
+        LEGACY_HEARTBEAT_PREFIX
+    } else {
+        return false;
+    };
+    let middle = &name[prefix.len()..name.len() - HEARTBEAT_SUFFIX.len()];
     !middle.is_empty()
         && middle
             .chars()
@@ -268,7 +276,7 @@ pub fn build_heartbeat_file() -> (String, Vec<u8>) {
         now.format("%Y%m%dT%H%M%SZ")
     );
     let body = format!(
-        "mega-keepalive heartbeat\ntimestamp: {}\n",
+        "mega-pulse heartbeat\ntimestamp: {}\n",
         now.to_rfc3339()
     );
     (filename, body.into_bytes())
@@ -518,7 +526,7 @@ pub fn parse_df_output(output: &str) -> Option<(u64, u64)> {
     None
 }
 
-/// Parses `MEGAclient.exe ls /mega-keepalive` output into direct child entry names.
+/// Parses `MEGAclient.exe ls /mega-pulse` output into direct child entry names.
 pub fn parse_ls_output(output: &str) -> Vec<String> {
     let mut entries = Vec::new();
     for line in output.lines() {
@@ -705,7 +713,7 @@ struct TempHeartbeatFile {
 
 impl TempHeartbeatFile {
     fn create(filename: &str, payload: &[u8]) -> Result<Self, RefreshError> {
-        let dir = std::env::temp_dir().join(format!("mega-keepalive-{}", Uuid::new_v4().simple()));
+        let dir = std::env::temp_dir().join(format!("mega-pulse-{}", Uuid::new_v4().simple()));
         fs::create_dir_all(&dir).map_err(|e| {
             RefreshError::Other(format!(
                 "Could not create temp directory for heartbeat upload: {}. Check disk space and retry.",
@@ -1368,15 +1376,20 @@ mod tests {
         assert!(payload.len() >= 40 && payload.len() <= 128);
 
         assert!(is_heartbeat_filename(
+            ".mega-pulse-20261226T120000Z-a1b2c3.txt"
+        ));
+        // Legacy `.mega-keepalive-*.txt` orphans remain safely matched for cleanup.
+        assert!(is_heartbeat_filename(
             ".mega-keepalive-20261226T120000Z-a1b2c3.txt"
         ));
+        assert!(!is_heartbeat_filename(".mega-pulse-.txt"));
         assert!(!is_heartbeat_filename(".mega-keepalive-.txt"));
         assert!(!is_heartbeat_filename("important-user-file.txt"));
-        assert!(!is_heartbeat_filename("mega-keepalive-123.txt"));
-        assert!(!is_heartbeat_filename(".mega-keepalive-123.pdf"));
-        assert!(!is_heartbeat_filename("../.mega-keepalive-123.txt"));
-        assert!(!is_heartbeat_filename(".mega-keepalive-foo/bar.txt"));
-        assert!(!is_heartbeat_filename(".mega-keepalive-*.txt"));
+        assert!(!is_heartbeat_filename("mega-pulse-123.txt"));
+        assert!(!is_heartbeat_filename(".mega-pulse-123.pdf"));
+        assert!(!is_heartbeat_filename("../.mega-pulse-123.txt"));
+        assert!(!is_heartbeat_filename(".mega-pulse-foo/bar.txt"));
+        assert!(!is_heartbeat_filename(".mega-pulse-*.txt"));
     }
 
     #[test]
@@ -1389,7 +1402,7 @@ mod tests {
         assert!(validate_remote_path("/a\\b").is_err());
         assert!(validate_remote_path("/a*").is_err());
 
-        assert_eq!(normalize_remote_folder("").unwrap(), "/mega-keepalive");
+        assert_eq!(normalize_remote_folder("").unwrap(), "/mega-pulse");
         assert_eq!(normalize_remote_folder("my-keepalive").unwrap(), "/my-keepalive");
         assert!(normalize_remote_folder("..").is_err());
         assert!(normalize_remote_folder("-rf").is_err());

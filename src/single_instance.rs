@@ -2,7 +2,7 @@ use crate::state::StateStore;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_GUI_MUTEX: &str = "Local\\MegaPulse_SingleInstance";
-pub const WINDOW_TITLE: &str = "MegaPulse";
+pub const WINDOW_TITLE: &str = "MEGA Pulse";
 
 fn normalize_path_key(path: &Path) -> String {
     let resolved: PathBuf = if let Ok(canon) = std::fs::canonicalize(path) {
@@ -22,8 +22,8 @@ fn normalize_path_key(path: &Path) -> String {
 }
 
 /// Computes the named mutex key for a GUI launch from the resolved `StateStore` path.
-/// Launches targeting the default `%APPDATA%\mega-keepalive\state.json` (whether implicitly
-/// or via `--state-path`) share `Local\MegaManager_SingleInstance`; isolated custom state
+/// Launches targeting the default `%APPDATA%\mega-pulse\state.json` (whether implicitly
+/// or via `--state-path`) share `Local\MegaPulse_SingleInstance`; isolated custom state
 /// paths receive a deterministic normalized mutex name.
 pub fn mutex_name_for_state_path(store_path: &Path) -> String {
     if let Ok(default_store) = StateStore::default_location() {

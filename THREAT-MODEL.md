@@ -1,8 +1,8 @@
-# Threat model: MegaPulse (`mega-pulse`)
+# Threat model: MEGA Pulse (`mega-pulse`)
 <!-- threat-model-format: 1 -->
 
 ## System
-**MegaPulse** (`mega-pulse`) is a Windows desktop GUI (Rust + GPUI) and headless CLI (`--run-all`, `--only-due`) operated locally by a single user to keep free MEGA.nz accounts active via periodic upload-and-delete heartbeats, browse/manage remote files, mount remote drives via WinFsp, track transfers, run scheduled maintenance jobs, export/import encrypted account vaults, and perform SHA-256-verified in-app updates. It invokes MEGA's official `MEGAclient.exe` (MEGAcmd) directly without shell interpolation (`CREATE_NO_WINDOW`), enforces fail-closed HTTPS file transfers (`https on`), stores secrets in Windows Credential Manager (service `mega-pulse`, migrating legacy `mega-keepalive`), optionally registers autostart in `HKCU\...\Run` and a current-user Windows Task Scheduler XML task, and persists non-secret metadata, transfers, scheduled jobs, settings, and run history in `%APPDATA%\mega-pulse\state.json`. Unit tests (`#[cfg(test)]`) do not ship in the release binary.
+**MEGA Pulse** (`mega-pulse`) is a Windows desktop GUI (Rust + GPUI) and headless CLI (`--run-all`, `--only-due`) operated locally by a single user to keep free MEGA.nz accounts active via periodic upload-and-delete heartbeats, browse/manage remote files, mount remote drives via WinFsp, track transfers, run scheduled maintenance jobs, export/import encrypted account vaults, and perform SHA-256-verified in-app updates. It invokes MEGA's official `MEGAclient.exe` (MEGAcmd) directly without shell interpolation (`CREATE_NO_WINDOW`), enforces fail-closed HTTPS file transfers (`https on`), stores secrets in Windows Credential Manager (service `mega-pulse`, migrating legacy `mega-keepalive`), optionally registers autostart in `HKCU\...\Run` and a current-user Windows Task Scheduler XML task, and persists non-secret metadata, transfers, scheduled jobs, settings, and run history in `%APPDATA%\mega-pulse\state.json`. Unit tests (`#[cfg(test)]`) do not ship in the release binary.
 
 ## Principals
 - P1 Network / Remote MEGA Server / GitHub Releases: Any party on the network path or a compromised remote endpoint. Controls: HTTP/HTTPS responses, API error strings, remote Cloud Drive node metadata, and GitHub Release metadata/archives. Trusted for: nothing beyond TLS-authenticated responses and SHA-256-verified release archives.
@@ -38,7 +38,7 @@
 - invariants:
   - I1 `MEGAclient.exe` is invoked directly via `tokio::process::Command` with `CREATE_NO_WINDOW`, bounded timeouts (60s/600s), fail-closed HTTPS (`enforce_https`), and strict path/mount-name validation (`validate_remote_path`, `validate_mount_name`) rejecting traversal and `-` flags. Enforced: `src/mega_client.rs` `run_mega_cmd_with_timeout`, `enforce_https`, `validate_remote_path`, `validate_mount_name`, `login_session`.
   - I2 External MEGAcmd error text redacts URLs and `sid=` query params and strips control/bidi characters; `export_public_link` reads stdout only on exit `0` and rejects `sid=`. Enforced: `src/mega_client.rs` `sanitize_untrusted_text`, `extract_mega_url`, `export_public_link`.
-  - I3 Automated heartbeat permanent deletion (`rm -f`) only targets direct child files of the normalized maintenance folder matching strict `.mega-keepalive-<alnum-_>.txt` naming or the uploaded heartbeat filename. Enforced: `src/mega_client.rs` `is_heartbeat_filename`, `normalize_remote_folder`, `perform_authenticated_heartbeat`.
+  - I3 Automated heartbeat permanent deletion (`rm -f`) only targets direct child files of the normalized maintenance folder matching strict `.mega-pulse-<alnum-_>.txt` (or legacy `.mega-keepalive-<alnum-_>.txt`) naming or the uploaded heartbeat filename. Enforced: `src/mega_client.rs` `is_heartbeat_filename`, `normalize_remote_folder`, `perform_authenticated_heartbeat`.
   - I4 Every automated heartbeat/quota session runs `logout` before returning, and local temp upload files use unique `create_new(true)` directories cleaned up on `Drop`. Enforced: `src/mega_client.rs` `run_account_heartbeat`, `TempHeartbeatFile`.
 - sinks: `MEGAclient.exe` subprocess arguments, local download/temp files, `state.json` error fields, CLI stdout/stderr.
 
@@ -86,4 +86,4 @@
 
 ## Global invariants
 - G1 Secrets (passwords, TOTP secrets, backup passphrases, MEGA `sid` tokens) never appear in `state.json`, config-only exports, exported logs, CLI stdout/stderr, or UI error banners.
-- G2 Automated heartbeats never delete any user file outside the strict `.mega-keepalive-*.txt` pattern inside the configured maintenance folder.
+- G2 Automated heartbeats never delete any user file outside the strict `.mega-pulse-*.txt` (or legacy `.mega-keepalive-*.txt`) pattern inside the configured maintenance folder.

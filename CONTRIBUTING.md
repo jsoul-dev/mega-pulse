@@ -1,6 +1,6 @@
-# Contributing to MegaPulse
+# Contributing to MEGA Pulse
 
-Thank you for helping improve **MegaPulse**!
+Thank you for helping improve **MEGA Pulse**!
 
 ## Development Prerequisites (Windows)
 

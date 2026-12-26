@@ -433,7 +433,7 @@ fn verify_install_dir_writable(exe_path: &Path) -> Result<()> {
             Ok(())
         }
         Err(_) => Err(anyhow!(
-            "Cannot write to '{}'. Reinstall MegaPulse per-user (or run the portable zip from a writable folder) to enable 1-click auto-updates.",
+            "Cannot write to '{}'. Reinstall MEGA Pulse per-user (or run the portable zip from a writable folder) to enable 1-click auto-updates.",
             sanitize_untrusted_text(&dir.display().to_string())
         )),
     }
