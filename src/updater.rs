@@ -492,7 +492,9 @@ if ($swapped) {
     Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayVersion' -Value $newVer -ErrorAction SilentlyContinue
   }
   $workDir = [System.IO.Path]::GetDirectoryName($target)
-  try { Start-Process -FilePath $target -WorkingDirectory $workDir } catch {}
+  if ([System.IO.Path]::GetExtension($target).Equals('.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
+    try { Start-Process -FilePath $target -WorkingDirectory $workDir } catch {}
+  }
 }
 Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
 "#;
