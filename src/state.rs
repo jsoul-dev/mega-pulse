@@ -299,7 +299,10 @@ pub struct ScheduledJob {
 impl ScheduledJob {
     pub fn new(account_id: Uuid, name: String, interval_hours: u32, action: JobActionType) -> Self {
         let now = Utc::now();
-        let hours = interval_hours.max(1);
+        let hours = interval_hours.clamp(1, 8760);
+        let next = now
+            .checked_add_signed(Duration::hours(i64::from(hours)))
+            .unwrap_or(now);
         Self {
             id: Uuid::new_v4(),
             account_id,
@@ -308,7 +311,7 @@ impl ScheduledJob {
             action,
             is_enabled: true,
             last_run_at: None,
-            next_run_at: Some(now + Duration::hours(i64::from(hours))),
+            next_run_at: Some(next),
             last_summary: None,
         }
     }
@@ -374,6 +377,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub start_with_windows: bool,
     #[serde(default)]
+    pub close_to_tray: bool,
+    #[serde(default)]
     pub auto_account_policy: AutoSelectPolicy,
 }
 
@@ -384,6 +389,7 @@ impl Default for AppSettings {
             inactivity_warning_days: DEFAULT_WARNING_DAYS,
             collision_strategy: CollisionStrategy::Rename,
             start_with_windows: false,
+            close_to_tray: false,
             auto_account_policy: AutoSelectPolicy::MostFreeSpace,
         }
     }
@@ -711,56 +717,56 @@ impl StateStore {
     }
 
     fn write_atomic(&self, state: &AppState) -> Result<()> {
-        let parent = self
-            .path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent).with_context(|| {
-            format!("Failed to create config directory {}", parent.display())
-        })?;
-
         let serialized =
             serde_json::to_string_pretty(state).context("Failed to serialize app state")?;
-
-        let tmp_name = format!(
-            ".state.{}.{}.tmp",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        );
-        let tmp_path = parent.join(tmp_name);
-
-        let write_result = (|| -> Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)
-                .with_context(|| {
-                    format!("Failed to create temp state file {}", tmp_path.display())
-                })?;
-            file.write_all(serialized.as_bytes()).with_context(|| {
-                format!("Failed to write temp state file {}", tmp_path.display())
-            })?;
-            file.sync_all().with_context(|| {
-                format!("Failed to flush temp state file {}", tmp_path.display())
-            })?;
-            drop(file);
-
-            fs::rename(&tmp_path, &self.path).with_context(|| {
-                format!(
-                    "Failed to replace state file {} with {}",
-                    self.path.display(),
-                    tmp_path.display()
-                )
-            })?;
-            Ok(())
-        })();
-
-        if write_result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-        write_result
+        write_bytes_atomic(&self.path, serialized.as_bytes())
     }
+}
+
+/// Canonical atomic file writer: creates parent dirs, writes to a unique `create_new` temp
+/// file in the destination directory, calls `sync_all`, atomically renames into place, and
+/// cleans up the temp file on any error.
+pub fn write_bytes_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .with_context(|| format!("Failed to create directory {}", parent.display()))?;
+
+    let tmp_name = format!(
+        ".write.{}.{}.tmp",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    );
+    let tmp_path = parent.join(tmp_name);
+
+    let write_result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .with_context(|| format!("Failed to create temp file {}", tmp_path.display()))?;
+        file.write_all(bytes)
+            .with_context(|| format!("Failed to write temp file {}", tmp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("Failed to flush temp file {}", tmp_path.display()))?;
+        drop(file);
+
+        fs::rename(&tmp_path, dest).with_context(|| {
+            format!(
+                "Failed to replace {} with {}",
+                dest.display(),
+                tmp_path.display()
+            )
+        })?;
+        Ok(())
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_result
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -800,8 +806,17 @@ pub fn format_relative_age(last: Option<DateTime<Utc>>, now: DateTime<Utc>) -> S
 }
 
 /// Copies legacy `mega-keepalive/state.json` to `mega-pulse/state.json` atomically
-/// on first launch if the new state file does not exist yet.
+/// under the destination file lock on first launch if the new state file does not exist yet.
 pub fn migrate_legacy_state_file(legacy_path: &Path, new_path: &Path) -> Result<bool> {
+    if new_path.exists() || !legacy_path.is_file() {
+        return Ok(false);
+    }
+    let lock_name = new_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(STATE_FILE_NAME);
+    let _lock = FileLockGuard::acquire(new_path.with_file_name(format!(".{lock_name}.lock")))?;
+    // Re-check under the lock so concurrent GUI + Task Scheduler launches never clobber updates.
     if new_path.exists() || !legacy_path.is_file() {
         return Ok(false);
     }
@@ -812,15 +827,7 @@ pub fn migrate_legacy_state_file(legacy_path: &Path, new_path: &Path) -> Result<
         .with_context(|| format!("Failed to parse legacy state file {}", legacy_path.display()))?;
     parsed.validate()?;
 
-    if let Some(parent) = new_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = new_path.with_file_name(format!(".migrate-{}.tmp", Uuid::new_v4().simple()));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    file.write_all(raw.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&tmp, new_path)?;
+    write_bytes_atomic(new_path, raw.as_bytes())?;
     Ok(true)
 }
 

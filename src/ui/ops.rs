@@ -87,7 +87,11 @@ pub async fn execute_scheduled_job(
         if let Some(j) = s.jobs.iter_mut().find(|x| x.id == job_id) {
             let ran = Utc::now();
             j.last_run_at = Some(ran);
-            j.next_run_at = Some(ran + Duration::hours(i64::from(j.interval_hours.max(1))));
+            let hours = j.interval_hours.clamp(1, 8760);
+            j.next_run_at = Some(
+                ran.checked_add_signed(Duration::hours(i64::from(hours)))
+                    .unwrap_or(ran),
+            );
             j.last_summary = Some(summary_for_store);
         }
         Ok(())
@@ -766,6 +770,31 @@ impl MegaManagerApp {
                     "MegaPulse will start with Windows."
                 } else {
                     "Removed MegaPulse from Windows startup."
+                }),
+                cx,
+            );
+        }
+    }
+
+    pub fn update_settings_close_to_tray(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .update_state(window, cx, |s| {
+                s.settings.close_to_tray = enabled;
+                Ok(())
+            })
+            .is_some()
+        {
+            self.tray.set_enabled(enabled);
+            window.push_notification(
+                Notification::success(if enabled {
+                    "Close to System Tray enabled — tray icon is now active."
+                } else {
+                    "Close to System Tray disabled — tray icon removed."
                 }),
                 cx,
             );

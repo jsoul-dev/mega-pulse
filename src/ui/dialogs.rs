@@ -32,6 +32,9 @@ impl MegaManagerApp {
             proceed(self, window, cx);
             return;
         }
+        // Bring MegaPulse forward if hidden in the tray so the confirmation dialog is visible.
+        self.tray.show_main_window();
+        window.activate_window();
         let mount_names = self
             .fuse_mounts
             .iter()
@@ -393,6 +396,8 @@ impl MegaManagerApp {
                         if pw_changed {
                             if let Some(prev) = prev_pw {
                                 let _ = self.secrets.set_password(id, &prev);
+                            } else {
+                                let _ = self.secrets.delete_password(id);
                             }
                         }
                         if totp_changed {
@@ -949,6 +954,7 @@ impl MegaManagerApp {
             let conf_in = confirm_input.clone();
             let pass_close = pass_input.clone();
             let conf_close = confirm_input.clone();
+            let err_sw = modal_error.clone();
             let err_state = modal_error.clone();
             let current_err = modal_error.read(cx).clone();
             let encrypted = *encrypt_state.read(cx);
@@ -967,6 +973,9 @@ impl MegaManagerApp {
                                 .checked(encrypted)
                                 .label("Encrypt with passphrase (include passwords & 2FA secrets)")
                                 .on_click(move |checked, _, cx| {
+                                    err_sw.update(cx, |e, _| {
+                                        *e = None;
+                                    });
                                     enc_sw.update(cx, |v, cx| {
                                         *v = *checked;
                                         cx.notify();
@@ -978,7 +987,10 @@ impl MegaManagerApp {
                                 div()
                                     .text_xs()
                                     .text_color(Palette::ink_secondary())
-                                    .child("Encrypted with Argon2id (64 MiB) + AES-256-GCM. Zero plaintext credentials ever touch disk."),
+                                    .child(format!(
+                                        "Encrypted with Argon2id (64 MiB) + AES-256-GCM. Use at least {} characters; zero plaintext credentials touch disk.",
+                                        backup::MIN_PASSPHRASE_LEN
+                                    )),
                             )
                             .child(field_row(
                                 "Backup Passphrase",
@@ -1058,6 +1070,7 @@ impl MegaManagerApp {
                                 return;
                             };
                             let path = handle.path().to_path_buf();
+                            let _ = tx.send(UiEvent::BackupBusy(true));
                             let res = tokio::task::spawn_blocking(move || {
                                 if is_enc {
                                     backup::export_encrypted_vault(
@@ -1075,6 +1088,7 @@ impl MegaManagerApp {
                                 }
                             })
                             .await;
+                            let _ = tx.send(UiEvent::BackupBusy(false));
 
                             match res {
                                 Ok(Ok(count)) => {
@@ -1107,6 +1121,7 @@ impl MegaManagerApp {
     pub fn open_import_passphrase_dialog(
         &mut self,
         path: std::path::PathBuf,
+        initial_error: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1115,7 +1130,7 @@ impl MegaManagerApp {
                 .placeholder("Enter backup passphrase")
                 .masked(true)
         });
-        let modal_error: Entity<Option<String>> = cx.new(|_| None);
+        let modal_error: Entity<Option<String>> = cx.new(|_| initial_error);
         pass_input.update(cx, |s, cx| s.focus(window, cx));
 
         let view = cx.entity().clone();
@@ -1179,7 +1194,9 @@ impl MegaManagerApp {
                         let secrets = Arc::clone(&app.secrets);
                         let tx = app.event_tx.clone();
                         let pass = pass.clone();
+                        let _ = tx.send(UiEvent::BackupBusy(true));
                         app.rt.spawn(async move {
+                            let path_retry = path_for_task.clone();
                             let res = tokio::task::spawn_blocking(move || {
                                 backup::import_backup_file(
                                     &path_for_task,
@@ -1189,6 +1206,7 @@ impl MegaManagerApp {
                                 )
                             })
                             .await;
+                            let _ = tx.send(UiEvent::BackupBusy(false));
                             match res {
                                 Ok(Ok((fresh, summary))) => {
                                     let _ = tx.send(UiEvent::StateUpdated(fresh));
@@ -1205,7 +1223,15 @@ impl MegaManagerApp {
                                     )));
                                 }
                                 Ok(Err(err)) => {
-                                    let _ = tx.send(UiEvent::ToastError(err.to_string()));
+                                    let msg = err.to_string();
+                                    if msg.contains("Could not decrypt backup") {
+                                        let _ = tx.send(UiEvent::PromptImportPassphrase {
+                                            path: path_retry,
+                                            error: Some(msg),
+                                        });
+                                    } else {
+                                        let _ = tx.send(UiEvent::ToastError(msg));
+                                    }
                                 }
                                 Err(err) => {
                                     let _ = tx.send(UiEvent::ToastError(format!(

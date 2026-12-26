@@ -1,4 +1,5 @@
 use crate::state::{FreshnessStatus, RunOutcome, TransferStatus};
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::theme::Theme;
 use gpui_component::StyledExt as _;
@@ -259,4 +260,19 @@ pub fn error_callout(message: impl Into<SharedString>) -> Div {
         .text_xs()
         .text_color(Palette::danger_ink())
         .child(message.into())
+}
+
+/// Safe single-line truncated text helper for GPUI: always wraps `.flex_1().min_w_0().truncate()`
+/// inside a full-width row flex (`w_full().h_flex()`) so Taffy never collapses text to `...`.
+pub fn truncated_line(text: impl Into<SharedString>, color: Hsla, bold: bool) -> Div {
+    div().w_full().h_flex().child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_xs()
+            .when(bold, |el| el.font_weight(FontWeight::MEDIUM))
+            .text_color(color)
+            .child(text.into()),
+    )
 }

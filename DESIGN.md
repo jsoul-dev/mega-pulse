@@ -28,6 +28,14 @@ Project design taste rules for **MegaPulse** (Rust + GPUI). Every rule traces di
   Why: long subtitles without `flex_1()` expand to intrinsic text width and push right-aligned header buttons (`Refresh All`, `Reload`) off the right edge of the window.
   <!-- 2026-12-27: "some ui have problems" (screenshots of Refresh All and Reload clipped at right window edge) -->
 
+- **Always use `.flex().flex_row()` (never `.h_flex()`) for multi-card rows that need equal-height cards, paired with `.v_flex().justify_between()` on each card.**
+  Why: `gpui_component`'s `.h_flex()` injects `.items_center()`, which shrinks shorter cards vertically to their content height instead of stretching them to match their tallest sibling (`align-items: stretch`).
+  <!-- 2026-12-27: "the combined mega storage and inactivity health card are not the same height" -->
+
+- **Never place bare `.truncate()` directly inside a `.v_flex()` or non-flex `div()` in GPUI; always wrap each single-line truncated element in `div().w_full().h_flex().child(div().flex_1().min_w_0().truncate()...)` (or `theme::truncated_line(...)`) and pair user-meaningful truncated values (emails, paths, account labels) with a `Tooltip`.**
+  Why: GPUI's Taffy layout engine collapses bare `.truncate()` children inside `.v_flex()`/block containers down to `...`; an `.h_flex()` parent with `.flex_1().min_w_0()` gives the text track a definite bounded width, and a `Tooltip` keeps the full value inspectable.
+  <!-- 2026-12-27: "also the megacmdsession only shows 3 dots instead of the label or name or email" -->
+
 ## Interaction
 
 - **Never open a Windows console window on desktop GUI launch.**

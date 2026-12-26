@@ -18,7 +18,7 @@
 ## Wanted
 - W1 Leakage of passwords, TOTP secrets, backup passphrases, or active MEGA `sid` tokens to `state.json`, config-only backups, exported logs, stdout/stderr, or error strings (assumed). Where: S1, S2, S4, S5. Why: Directly exposes A1 or A2.
 - W2 Unintended automated deletion or modification of user files on MEGA.nz, cross-account deletion, or unwarned WinFsp unmount on session switch (assumed). Where: S1, S4. Why: Permanent delete (`rm -f`) bypasses MEGA's Rubbish Bin (A3).
-- W3 Downgrade from HTTPS to plaintext HTTP, unverified update installation, ZIP path traversal, or command/argument injection into `MEGAclient.exe`, `reg.exe`, or `schtasks.exe` (assumed). Where: S1, S3, S5. Why: Exposes A2 or compromises A3.
+- W3 Downgrade from HTTPS to plaintext HTTP, unverified update installation, ZIP path traversal, or command/argument/script injection into `MEGAclient.exe`, `reg.exe`, `schtasks.exe`, or the PowerShell update swap helper (assumed). Where: S1, S3, S5. Why: Exposes A2 or compromises A3.
 - W4 Symlink/temp-file clobbering, race-induced data loss, or silent overwrite of `state.json` during concurrent GUI + Task Scheduler execution (assumed). Where: S3, S5. Why: Corrupts A4 or overwrites local files.
 - W5 Panic, DoS (oversized/malformed imports, extreme Argon2id params, oversized ZIPs), or secret exposure while parsing untrusted inputs (assumed). Where: S1, S2, S3, S4, S5. Why: Breaks reliability or leaks A1.
 
@@ -52,17 +52,17 @@
   - I7 TOTP inputs enforce minimum 10-byte secret length, `step > 0`, and `digits == 6`, never echoing secret bytes in errors. Enforced: `src/totp.rs` `build_totp`.
 - sinks: Windows Credential Manager (`keyring::Entry`), TOTP token generation.
 
-### S3 Local State Store, Autostart, Task Scheduler, Single-Instance & CLI Entrypoint
-- paths: `src/state.rs`, `src/cli.rs`, `src/main.rs`, `src/startup.rs`, `src/task_scheduler.rs`, `src/single_instance.rs`
+### S3 Local State Store, Autostart, Task Scheduler, Single-Instance, System Tray & CLI Entrypoint
+- paths: `src/state.rs`, `src/cli.rs`, `src/main.rs`, `src/startup.rs`, `src/task_scheduler.rs`, `src/single_instance.rs`, `src/tray.rs`
 - reached by: P2, P3
-- input: CLI arguments, `state.json`, startup registry toggle, and Windows Task Scheduler toggle.
+- input: CLI arguments, `state.json`, startup registry toggle, Windows Task Scheduler toggle, and Win32 system tray messages.
 - invariants:
-  - I8 State writes acquire an advisory lock file (`.state.json.lock`), reload latest disk state, write to a unique `create_new(true)` temp file with `sync_all`, and atomically rename into place. Enforced: `src/state.rs` `StateStore::update`, `StateStore::write_atomic`, `migrate_legacy_state_file`.
+  - I8 State writes and first-launch legacy state migrations acquire an advisory lock file (`.state.json.lock`), reload/check latest disk state, write to a unique `create_new(true)` temp file with `sync_all`, and atomically rename into place via `write_bytes_atomic`. Enforced: `src/state.rs` `StateStore::update`, `write_bytes_atomic`, `migrate_legacy_state_file`.
   - I9 Account IDs deserialize strictly as `Uuid` and duplicate account IDs are rejected on load. Enforced: `src/state.rs` `AccountRecord`, `AppState::validate`.
   - I10 `state.json` and sanitized log exports store no passwords, TOTP secrets, or MEGA session tokens. Enforced: `src/state.rs` `AccountRecord`, `RunLogEntry`, `AppState::export_sanitized_logs`.
   - I11 Autostart and Task Scheduler invoke only `%SystemRoot%\System32\reg.exe` and `%SystemRoot%\System32\schtasks.exe` (`CREATE_NO_WINDOW`, no shell interpolation) via a unique `create_new(true)` XML temp file (`LeastPrivilege`, XML-escaped `<Command>`) pointing strictly to `std::env::current_exe()`. Enforced: `src/startup.rs` `set_start_with_windows`; `src/task_scheduler.rs` `TempTaskXmlFile`, `build_task_xml`, `enable_scheduled_task`, `disable_scheduled_task`.
-  - I16 Desktop GUI launches enforce a normalized per-user named mutex (`Local\MegaPulse_SingleInstance`) treating `ERROR_ACCESS_DENIED` as already running, with `EnumWindows` + PID executable verification before focusing, while keeping headless `--run-all` CLI unblocked. Enforced: `src/single_instance.rs` `SingleInstanceGuard::try_acquire`, `focus_existing_verified_window`.
-- sinks: Filesystem writes, `System32\reg.exe`, `System32\schtasks.exe`, Win32 named mutex.
+  - I16 Desktop GUI launches enforce a normalized per-user named mutex (`Local\MegaPulse_SingleInstance`) treating `ERROR_ACCESS_DENIED` as already running, with `EnumWindows` + PID executable verification before focusing (including tray-hidden windows; the tray host uses distinct title `MegaPulse_TrayHost`), while keeping headless `--run-all` CLI unblocked. Enforced: `src/single_instance.rs` `SingleInstanceGuard::try_acquire`, `focus_existing_verified_window`; `src/tray.rs` `TrayController`, `tray_wnd_proc`.
+- sinks: Filesystem writes, `System32\reg.exe`, `System32\schtasks.exe`, Win32 named mutex, `Shell_NotifyIconW`.
 
 ### S4 GPUI Desktop Workspace & Event Loop
 - paths: `src/ui/mod.rs`, `src/ui/theme.rs`, `src/ui/sidebar.rs`, `src/ui/dialogs.rs`, `src/ui/ops.rs`, `src/ui/dashboard.rs`, `src/ui/accounts.rs`, `src/ui/files.rs`, `src/ui/transfers.rs`, `src/ui/scheduler.rs`, `src/ui/settings_logs.rs`
@@ -80,8 +80,8 @@
 - reached by: P1, P2, P3
 - input: Export/import backup files, passphrases, GitHub Releases JSON, `SHA256SUMS.txt`, and portable release `.zip` archives.
 - invariants:
-  - I17 Encrypted `.megapulse` backups enforce minimum 12-char passphrases, derive keys via Argon2id (64 MiB, bounded KDF params on import) into `Zeroizing<[u8; 32]>`, encrypt with AES-256-GCM + AAD, cap import size at 4 MiB, and validate all fields before mutating state; config-only exports never include passwords or TOTP secrets. Enforced: `src/backup.rs` `derive_key`, `export_encrypted_vault`, `export_config_only`, `import_backup_file`.
-  - I18 Auto-updates use HTTPS-only `reqwest`, require `SHA256SUMS.txt` match, validate ZIP entries against path traversal and size caps, verify Windows PE `MZ` header on the extracted `mega-pulse.exe`, verify install-dir writability, and roll back from `.old` if swap fails. Enforced: `src/updater.rs` `http_client`, `download_and_stage_update`, `extract_exe_from_zip`, `verify_pe_header`, `launch_swap_helper`.
+  - I17 Encrypted `.megapulse` backups enforce minimum 12-char passphrases, derive keys via Argon2id (64 MiB, bounded KDF params on import) into `Zeroizing<[u8; 32]>`, encrypt with AES-256-GCM + AAD, zeroize `ExportedAccount` secrets on `Drop`, read imports through a single bounded `take(4 MiB + 1)` handle, validate accounts & job intervals (`1..=8760`h) upfront, reject embedded secrets in config-only backups, and roll back Credential Manager writes on any failure or concurrent duplicate race. Enforced: `src/backup.rs` `ExportedAccount`, `derive_key`, `export_encrypted_vault`, `export_config_only`, `read_envelope`, `import_backup_file`.
+  - I18 Auto-updates use HTTPS-only `reqwest` with bounded streaming reads for metadata and `SHA256SUMS.txt`, require `SHA256SUMS.txt` match, validate ZIP entries against path traversal and size caps, verify Windows PE `MZ` header and re-verify staged binary SHA-256 right before swapping, verify install-dir writability, and execute a pure-ASCII static PowerShell script receiving all paths via UTF-16 environment variables (`-LiteralPath` `.old` rollback). Enforced: `src/updater.rs` `http_client`, `read_bounded_bytes`, `download_and_stage_update`, `extract_exe_from_zip`, `verify_pe_header`, `launch_swap_helper`.
 - sinks: Atomic backup files, Windows Credential Manager, `%TEMP%\megapulse-update-*`, self-swap PowerShell helper.
 
 ## Global invariants

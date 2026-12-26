@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub const GITHUB_REPO: &str = "jsoul-dev/mega-pulse";
@@ -15,6 +15,7 @@ pub const RELEASES_LATEST_URL: &str =
 const METADATA_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_METADATA_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CHECKSUMS_BYTES: usize = 64 * 1024;
 const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 128 * 1024 * 1024;
 const EXE_NAME: &str = "mega-pulse.exe";
@@ -33,6 +34,7 @@ pub struct StagedUpdate {
     pub version: String,
     pub staging_dir: PathBuf,
     pub extracted_exe: PathBuf,
+    pub extracted_sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -89,8 +91,12 @@ pub fn parse_sha256sums(contents: &str, target_name: &str) -> Option<String> {
             continue;
         }
         let mut parts = trimmed.splitn(2, char::is_whitespace);
-        let hash = parts.next()?.trim();
-        let file = parts.next()?.trim().trim_start_matches('*');
+        let Some(hash) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Some(file) = parts.next().map(|f| f.trim().trim_start_matches('*')) else {
+            continue;
+        };
         if hash.len() == 64
             && hash.chars().all(|c| c.is_ascii_hexdigit())
             && file.eq_ignore_ascii_case(target_name)
@@ -99,6 +105,39 @@ pub fn parse_sha256sums(contents: &str, target_name: &str) -> Option<String> {
         }
     }
     None
+}
+
+async fn read_bounded_bytes(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(anyhow!("Remote response exceeded safety size limit."));
+    }
+    let mut out = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.context("Network error while reading response")?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(anyhow!("Remote response exceeded safety size limit."));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String> {
+    let mut f = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Checks `jsoul-dev/mega-pulse` GitHub Releases for a newer stable Windows release.
@@ -121,10 +160,9 @@ pub async fn check_for_updates() -> Result<Option<AvailableUpdate>> {
         ));
     }
 
-    let bytes = resp.bytes().await.context("Failed reading release metadata")?;
-    if bytes.len() > MAX_METADATA_BYTES {
-        return Err(anyhow!("Release metadata exceeded safety limit."));
-    }
+    let bytes = read_bounded_bytes(resp, MAX_METADATA_BYTES)
+        .await
+        .context("Failed reading release metadata")?;
     let release: GithubRelease =
         serde_json::from_slice(&bytes).context("Could not parse GitHub Release metadata")?;
     if release.draft || release.prerelease {
@@ -135,6 +173,9 @@ pub async fn check_for_updates() -> Result<Option<AvailableUpdate>> {
     if !is_newer_version(current, &release.tag_name) {
         return Ok(None);
     }
+    let (maj, min, pat) = parse_semver(&release.tag_name)
+        .ok_or_else(|| anyhow!("Release tag is not a valid semantic version."))?;
+    let canonical_version = format!("{maj}.{min}.{pat}");
 
     let zip_asset = release
         .assets
@@ -145,8 +186,7 @@ pub async fn check_for_updates() -> Result<Option<AvailableUpdate>> {
         })
         .ok_or_else(|| {
             anyhow!(
-                "Release {} does not contain a Windows portable .zip asset yet.",
-                release.tag_name
+                "Release v{canonical_version} does not contain a Windows portable .zip asset yet."
             )
         })?;
 
@@ -162,7 +202,7 @@ pub async fn check_for_updates() -> Result<Option<AvailableUpdate>> {
         .filter(|u| u.starts_with("https://"));
 
     Ok(Some(AvailableUpdate {
-        version: release.tag_name.trim_start_matches(['v', 'V']).to_string(),
+        version: canonical_version,
         zip_asset_name: zip_asset.name.clone(),
         zip_download_url: zip_asset.browser_download_url.clone(),
         zip_size_bytes: zip_asset.size,
@@ -283,7 +323,11 @@ where
             sums_resp.status().as_u16()
         ));
     }
-    let sums_text = sums_resp.text().await?;
+    let sums_bytes = read_bounded_bytes(sums_resp, MAX_CHECKSUMS_BYTES)
+        .await
+        .context("Failed reading SHA256SUMS.txt")?;
+    let sums_text =
+        String::from_utf8(sums_bytes).context("SHA256SUMS.txt was not valid UTF-8")?;
     let expected_hash = parse_sha256sums(&sums_text, &update.zip_asset_name).ok_or_else(|| {
         anyhow!(
             "SHA256SUMS.txt does not contain an entry for {}.",
@@ -291,13 +335,13 @@ where
         )
     })?;
 
-    // 2. Stream ZIP into unique staging directory while hashing SHA-256.
+    // 2. Stream ZIP into exclusive unique staging directory while hashing SHA-256.
     let staging_dir =
         std::env::temp_dir().join(format!("megapulse-update-{}", Uuid::new_v4().simple()));
-    fs::create_dir_all(&staging_dir).context("Could not create update staging directory")?;
+    fs::create_dir(&staging_dir).context("Could not create exclusive update staging directory")?;
     let zip_path = staging_dir.join("update.zip");
 
-    let stage_result: Result<PathBuf> = async {
+    let stage_result: Result<(PathBuf, String)> = async {
         let resp = client
             .get(&update.zip_download_url)
             .send()
@@ -321,6 +365,8 @@ where
             .open(&zip_path)?;
         let mut hasher = Sha256::new();
         let mut downloaded = 0u64;
+        let mut last_reported_pct = -1.0_f32;
+        let mut last_report_at = Instant::now();
         let mut stream = resp.bytes_stream();
 
         while let Some(chunk_res) = stream.next().await {
@@ -332,7 +378,14 @@ where
             file.write_all(&chunk)?;
             hasher.update(&chunk);
             if total > 0 {
-                on_progress((downloaded as f64 / total as f64).clamp(0.0, 0.98) as f32);
+                let pct = (downloaded as f64 / total as f64).clamp(0.0, 0.98) as f32;
+                if (pct - last_reported_pct) >= 0.01
+                    || last_report_at.elapsed() >= Duration::from_millis(50)
+                {
+                    last_reported_pct = pct;
+                    last_report_at = Instant::now();
+                    on_progress(pct);
+                }
             }
         }
         file.sync_all()?;
@@ -346,17 +399,19 @@ where
         }
 
         let extracted_exe = extract_exe_from_zip(&zip_path, &staging_dir)?;
+        let extracted_sha256 = sha256_file_hex(&extracted_exe)?;
         let _ = fs::remove_file(&zip_path);
         on_progress(1.0);
-        Ok(extracted_exe)
+        Ok((extracted_exe, extracted_sha256))
     }
     .await;
 
     match stage_result {
-        Ok(extracted_exe) => Ok(StagedUpdate {
+        Ok((extracted_exe, extracted_sha256)) => Ok(StagedUpdate {
             version: update.version.clone(),
             staging_dir,
             extracted_exe,
+            extracted_sha256,
         }),
         Err(err) => {
             let _ = fs::remove_dir_all(&staging_dir);
@@ -384,6 +439,42 @@ fn verify_install_dir_writable(exe_path: &Path) -> Result<()> {
     }
 }
 
+/// Pure-ASCII static PowerShell swap script: receives all paths strictly via
+/// UTF-16 `CreateProcessW` environment variables (`$env:MEGAPULSE_*`), completely eliminating
+/// PowerShell 5.1 quote breakout (including Unicode smart quotes) and ANSI codepage mojibake.
+#[cfg(windows)]
+const STATIC_SWAP_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$pidToWait = [int]$env:MEGAPULSE_PID
+$target = $env:MEGAPULSE_TARGET
+$staged = $env:MEGAPULSE_STAGED
+$backup = $env:MEGAPULSE_BACKUP
+$stageDir = $env:MEGAPULSE_STAGE_DIR
+try { Wait-Process -Id $pidToWait -Timeout 30 -ErrorAction SilentlyContinue } catch {}
+Start-Sleep -Milliseconds 250
+$swapped = $false
+for ($i = 0; $i -lt 20; $i++) {
+  try {
+    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
+    Move-Item -LiteralPath $target -Destination $backup -Force
+    try {
+      Copy-Item -LiteralPath $staged -Destination $target -Force
+      $swapped = $true
+      break
+    } catch {
+      if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue }
+      throw
+    }
+  } catch {
+    Start-Sleep -Milliseconds 300
+  }
+}
+if ($swapped) {
+  Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+  Start-Process -FilePath $target
+}
+Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+"#;
+
 /// Spawns a detached, hidden Windows swap helper (`CREATE_NO_WINDOW`) that waits for the
 /// current MegaPulse PID to exit, atomically swaps `mega-pulse.exe` (with `.old` rollback
 /// safety), cleans up staging, and immediately relaunches the updated binary.
@@ -396,53 +487,25 @@ pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
     let current_exe = std::env::current_exe().context("Could not determine current executable")?;
     verify_install_dir_writable(&current_exe)?;
 
-    let pid = std::process::id();
-    let script_path = staged.staging_dir.join("apply-update.ps1");
+    // Re-verify staged binary SHA-256 right before swapping to close %TEMP% TOCTOU window.
+    let actual_exe_hash = sha256_file_hex(&staged.extracted_exe)
+        .context("Staged update executable is missing or unreadable")?;
+    if actual_exe_hash != staged.extracted_sha256 {
+        return Err(anyhow!(
+            "Staged update binary failed integrity re-check; aborting update."
+        ));
+    }
 
-    // Escape single quotes for PowerShell literal strings (' -> '').
-    let ps_lit = |p: &Path| -> String { p.to_string_lossy().replace('\'', "''") };
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'\r\n\
-         $pidToWait = {pid}\r\n\
-         $target = '{target}'\r\n\
-         $staged = '{staged_exe}'\r\n\
-         $backup = '{backup}'\r\n\
-         $stageDir = '{stage_dir}'\r\n\
-         try {{ Wait-Process -Id $pidToWait -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}}\r\n\
-         Start-Sleep -Milliseconds 250\r\n\
-         $swapped = $false\r\n\
-         for ($i = 0; $i -lt 20; $i++) {{\r\n\
-           try {{\r\n\
-             if (Test-Path $backup) {{ Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }}\r\n\
-             Move-Item -LiteralPath $target -Destination $backup -Force\r\n\
-             try {{\r\n\
-               Copy-Item -LiteralPath $staged -Destination $target -Force\r\n\
-               $swapped = $true\r\n\
-               break\r\n\
-             }} catch {{\r\n\
-               if (Test-Path $backup) {{ Move-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue }}\r\n\
-               throw\r\n\
-             }}\r\n\
-           }} catch {{\r\n\
-             Start-Sleep -Milliseconds 300\r\n\
-           }}\r\n\
-         }}\r\n\
-         if ($swapped) {{\r\n\
-           Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue\r\n\
-           Start-Process -FilePath $target\r\n\
-         }}\r\n\
-         Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue\r\n",
-        target = ps_lit(&current_exe),
-        staged_exe = ps_lit(&staged.extracted_exe),
-        backup = ps_lit(&current_exe.with_extension("exe.old")),
-        stage_dir = ps_lit(&staged.staging_dir),
-    );
+    let pid = std::process::id();
+    let script_path = staged
+        .staging_dir
+        .join(format!("apply-update-{}.ps1", Uuid::new_v4().simple()));
 
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&script_path)?;
-    f.write_all(script.as_bytes())?;
+    f.write_all(STATIC_SWAP_SCRIPT.as_bytes())?;
     f.sync_all()?;
     drop(f);
 
@@ -451,8 +514,14 @@ pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
 
-    std::process::Command::new(ps_exe)
+    let backup_path = current_exe.with_extension("exe.old");
+    let spawn_res = std::process::Command::new(ps_exe)
         .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .env("MEGAPULSE_PID", pid.to_string())
+        .env("MEGAPULSE_TARGET", &current_exe)
+        .env("MEGAPULSE_STAGED", &staged.extracted_exe)
+        .env("MEGAPULSE_BACKUP", &backup_path)
+        .env("MEGAPULSE_STAGE_DIR", &staged.staging_dir)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -464,8 +533,12 @@ pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .context("Failed to launch Windows update swap helper")?;
+        .spawn();
+
+    if let Err(err) = spawn_res {
+        let _ = fs::remove_file(&script_path);
+        return Err(err).context("Failed to launch Windows update swap helper");
+    }
 
     Ok(())
 }

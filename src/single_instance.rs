@@ -83,7 +83,6 @@ mod win32 {
     #[link(name = "user32")]
     extern "system" {
         pub fn EnumWindows(lp_enum_func: EnumWindowsProc, l_param: isize) -> i32;
-        pub fn IsWindowVisible(h_wnd: *mut c_void) -> i32;
         pub fn GetWindowTextW(h_wnd: *mut c_void, lp_string: *mut u16, n_max_count: i32) -> i32;
         pub fn GetWindowThreadProcessId(h_wnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
         pub fn IsIconic(h_wnd: *mut c_void) -> i32;
@@ -155,9 +154,9 @@ struct FocusSearchCtx {
 
 #[cfg(windows)]
 unsafe extern "system" fn enum_windows_cb(hwnd: *mut core::ffi::c_void, lparam: isize) -> i32 {
-    if win32::IsWindowVisible(hwnd) == 0 {
-        return 1;
-    }
+    // Do NOT filter out hidden windows: when Close-to-Tray is enabled, MegaPulse hides its
+    // main window via SW_HIDE. Exact title + owning exe verification below prevents matching
+    // any helper window (tray host uses title "MegaPulse_TrayHost") or foreign process.
     let ctx = &*(lparam as *const FocusSearchCtx);
 
     let mut title_buf = [0u16; 256];

@@ -4,6 +4,20 @@ All notable changes to **MegaPulse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-27
+
+### Added
+- **Close to System Tray** (`Settings → System & Startup`): Spawns a native Windows system tray icon (with embedded Pulse Cloud icon, left-click restore, and right-click Open / Refresh / Quit menu) when enabled, hides to tray on window close while keeping the tray icon visible on reopen, and removes the tray icon immediately when disabled.
+- **Single-Instance Tray Restore**: Launching `mega-pulse.exe` while hidden in the tray now restores and focuses the running window.
+
+### Fixed & Hardened
+- **Dashboard & Sidebar Layout**: Equalized heights on the `Combined MEGA Storage` and `Inactivity Health` cards (`flex().flex_row()` + `justify_between()`), added narrow-window header wrapping, and fixed the sidebar `MEGAcmd Session` footer collapsing to `...` (now displays both account label and email with tooltip).
+- **Tray, Updater & Backup Hardening**:
+  - Eliminated re-entrant `&mut` aliasing risk and exit ghost-icon races in the Win32 tray host (`Cell` interior mutability, `WM_NCDESTROY` reclamation, synchronous `NIM_DELETE` on exit).
+  - Replaced interpolated updater PowerShell strings with a pure-ASCII static script reading UTF-16 environment variables (`-LiteralPath` `.old` rollback, bounded HTTP reads, pre-swap SHA-256 re-verification, and throttled download progress).
+  - Hardened encrypted/config-only backup imports (zeroized `ExportedAccount` on `Drop`, bounded single-handle reads, upfront job interval validation, concurrent duplicate keyring rollback, inline wrong-passphrase retry, and `backup_busy` indicator).
+  - Fixed Windows Release workflow to install NSIS (`makensis`) automatically on `windows-2025` runners and hardened release tag validation via `env:` blocks.
+
 ## [1.0.0] - 2026-12-27
 
 ### Added

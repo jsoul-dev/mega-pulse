@@ -1,7 +1,9 @@
 use crate::backup::{self, DetectedBackupKind};
 use crate::state::{AutoSelectPolicy, CollisionStrategy, RunOutcome};
 use crate::ui::ops::spawn_store_update;
-use crate::ui::theme::{card, outcome_pill, progress_bar, status_pill, Palette, MONO_FONT};
+use crate::ui::theme::{
+    card, error_callout, outcome_pill, progress_bar, status_pill, Palette, MONO_FONT,
+};
 use crate::ui::{LogFilter, MegaManagerApp, UiEvent, UpdateUiState};
 use crate::updater;
 use std::sync::Arc;
@@ -13,6 +15,7 @@ use gpui_component::input::Input;
 use gpui_component::notification::Notification;
 use gpui_component::spinner::Spinner;
 use gpui_component::switch::Switch;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _};
 
 impl MegaManagerApp {
@@ -72,14 +75,27 @@ impl MegaManagerApp {
                                             .text_color(Palette::ink_primary())
                                             .child("Default Download Folder"),
                                     )
-                                    .child(
+                                    .child({
+                                        let dl_tip =
+                                            SharedString::from(settings.default_download_dir.clone());
                                         div()
-                                            .text_xs()
-                                            .font_family(MONO_FONT)
-                                            .text_color(Palette::ink_secondary())
-                                            .truncate()
-                                            .child(settings.default_download_dir.clone()),
-                                    ),
+                                            .id("set-dl-path")
+                                            .w_full()
+                                            .h_flex()
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(dl_tip.clone()).build(window, cx)
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .font_family(MONO_FONT)
+                                                    .text_color(Palette::ink_secondary())
+                                                    .child(settings.default_download_dir.clone()),
+                                            )
+                                    }),
                             )
                             .child(
                                 Button::new("set-pick-dl")
@@ -259,6 +275,40 @@ impl MegaManagerApp {
                                         div()
                                             .text_sm()
                                             .text_color(Palette::ink_primary())
+                                            .child("Close to System Tray"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(Palette::ink_muted())
+                                            .child("Keep a MegaPulse icon in the system tray and hide to tray instead of quitting when closing the window."),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("set-close-tray-sw")
+                                    .checked(settings.close_to_tray)
+                                    .disabled(edits_locked)
+                                    .on_click(cx.listener(|app, checked, window, cx| {
+                                        app.update_settings_close_to_tray(*checked, window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .v_flex()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(Palette::ink_primary())
                                             .child("Auto-Refresh All Due Accounts (Windows Task Scheduler)"),
                                     )
                                     .child(
@@ -352,8 +402,11 @@ impl MegaManagerApp {
                                             .small()
                                             .icon(IconName::ArrowUp)
                                             .label("Export…")
+                                            .loading(self.backup_busy)
                                             .disabled(
-                                                self.state.accounts.is_empty() || edits_locked,
+                                                self.state.accounts.is_empty()
+                                                    || edits_locked
+                                                    || self.backup_busy,
                                             )
                                             .on_click(cx.listener(|app, _, window, cx| {
                                                 app.open_export_backup_dialog(window, cx);
@@ -364,7 +417,10 @@ impl MegaManagerApp {
                                             .small()
                                             .icon(IconName::ArrowDown)
                                             .label("Import…")
-                                            .disabled(edits_locked || self.is_busy)
+                                            .loading(self.backup_busy)
+                                            .disabled(
+                                                edits_locked || self.is_busy || self.backup_busy,
+                                            )
                                             .on_click(cx.listener(|app, _, _, _| {
                                                 let store = app.store.clone();
                                                 let secrets = Arc::clone(&app.secrets);
@@ -390,10 +446,14 @@ impl MegaManagerApp {
                                                     {
                                                         Ok(Ok(DetectedBackupKind::EncryptedVault)) => {
                                                             let _ = tx.send(
-                                                                UiEvent::PromptImportPassphrase(path),
+                                                                UiEvent::PromptImportPassphrase {
+                                                                    path,
+                                                                    error: None,
+                                                                },
                                                             );
                                                         }
                                                         Ok(Ok(DetectedBackupKind::ConfigOnly)) => {
+                                                            let _ = tx.send(UiEvent::BackupBusy(true));
                                                             let res = tokio::task::spawn_blocking(
                                                                 move || {
                                                                     backup::import_backup_file(
@@ -405,6 +465,7 @@ impl MegaManagerApp {
                                                                 },
                                                             )
                                                             .await;
+                                                            let _ = tx.send(UiEvent::BackupBusy(false));
                                                             match res {
                                                                 Ok(Ok((fresh, summary))) => {
                                                                     let _ = tx.send(
@@ -855,6 +916,12 @@ impl MegaManagerApp {
                                             Palette::info_border(),
                                             Palette::info_ink(),
                                         ),
+                                        UpdateUiState::Error(_) => status_pill(
+                                            "Update Error",
+                                            Palette::danger_bg(),
+                                            Palette::danger_border(),
+                                            Palette::danger_ink(),
+                                        ),
                                         _ => status_pill(
                                             format!("v{cur_ver}"),
                                             Palette::surface_elevated(),
@@ -863,34 +930,51 @@ impl MegaManagerApp {
                                         ),
                                     }),
                             )
-                            .child(
-                                div()
+                            .child(match &self.update_state {
+                                UpdateUiState::Downloading { progress, .. } => div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap(px(6.0))
                                     .text_xs()
                                     .text_color(Palette::ink_muted())
-                                    .child(match &self.update_state {
-                                        UpdateUiState::Checking => {
-                                            "Checking GitHub Releases (jsoul-dev/mega-pulse)…"
-                                                .to_string()
-                                        }
+                                    .when(*progress <= 0.0, |el| el.child(Spinner::new().xsmall()))
+                                    .child("Downloading & verifying SHA-256 checksum")
+                                    .when(*progress > 0.0, |el| {
+                                        el.child(
+                                            div()
+                                                .font_family(MONO_FONT)
+                                                .text_color(Palette::ink_secondary())
+                                                .child(format!("({:.0}%)", progress * 100.0)),
+                                        )
+                                    })
+                                    .into_any_element(),
+                                other => div()
+                                    .text_xs()
+                                    .text_color(Palette::ink_muted())
+                                    .child(match other {
+                                        UpdateUiState::Checking => format!(
+                                            "Checking GitHub Releases ({})…",
+                                            updater::GITHUB_REPO
+                                        ),
                                         UpdateUiState::Available(u) => format!(
                                             "MegaPulse v{} is ready to download and verify via SHA-256.",
                                             u.version
                                         ),
-                                        UpdateUiState::Downloading { progress, .. } => format!(
-                                            "Downloading & verifying SHA-256 checksum ({:.0}%)…",
-                                            progress * 100.0
-                                        ),
                                         UpdateUiState::ReadyToRestart(s) => format!(
-                                            "MegaPulse v{} verified. Click Restart & Install for a seamless 1-second update.",
-                                            s.version
+                                            "MegaPulse v{} verified. Click Restart & Install v{} for a seamless update.",
+                                            s.version, s.version
                                         ),
-                                        UpdateUiState::Error(err) => err.clone(),
+                                        UpdateUiState::Error(_) => format!(
+                                            "Update check or verification against {} did not complete.",
+                                            updater::GITHUB_REPO
+                                        ),
                                         _ => format!(
                                             "Checks {} over HTTPS with mandatory SHA-256 checksum verification.",
                                             updater::GITHUB_REPO
                                         ),
-                                    }),
-                            ),
+                                    })
+                                    .into_any_element(),
+                            }),
                     )
                     .child(
                         div()
@@ -941,17 +1025,31 @@ impl MegaManagerApp {
                                     Button::new("upd-restart")
                                         .small()
                                         .primary()
+                                        .disabled(self.is_busy)
                                         .label(format!("Restart & Install v{}", staged.version))
-                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                            match updater::launch_swap_helper(&staged) {
-                                                Ok(()) => cx.quit(),
-                                                Err(err) => {
-                                                    window.push_notification(
-                                                        Notification::error(err.to_string()),
-                                                        cx,
-                                                    );
-                                                }
-                                            }
+                                        .on_click(cx.listener(move |app, _, window, cx| {
+                                            let staged = staged.clone();
+                                            app.guard_session_switch(
+                                                "Unmount & Restart",
+                                                move |app, window, cx| {
+                                                    match updater::launch_swap_helper(&staged) {
+                                                        Ok(()) => {
+                                                            app.tray.prepare_quit();
+                                                            cx.quit();
+                                                        }
+                                                        Err(err) => {
+                                                            window.push_notification(
+                                                                Notification::error(
+                                                                    err.to_string(),
+                                                                ),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }
+                                                },
+                                                window,
+                                                cx,
+                                            );
                                         })),
                                 )
                             })
@@ -990,6 +1088,17 @@ impl MegaManagerApp {
             )
             .when_some(
                 match &self.update_state {
+                    UpdateUiState::Error(err) => Some(err.clone()),
+                    _ => None,
+                },
+                |el, err| {
+                    el.child(error_callout(format!(
+                        "{err} Click Check for Updates to retry."
+                    )))
+                },
+            )
+            .when_some(
+                match &self.update_state {
                     UpdateUiState::Downloading { progress, .. } => Some(*progress),
                     _ => None,
                 },
@@ -998,14 +1107,16 @@ impl MegaManagerApp {
     }
 }
 
-fn info_row(label: &'static str, value: &str) -> Div {
+fn info_row(label: &'static str, value: &str) -> Stateful<Div> {
+    let tip = SharedString::from(value.to_string());
     div()
+        .id(SharedString::from(format!("diag-{label}")))
         .h_flex()
-        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(12.0))
         .py(px(4.0))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(
             div()
                 .flex_shrink_0()
@@ -1015,11 +1126,18 @@ fn info_row(label: &'static str, value: &str) -> Div {
         )
         .child(
             div()
+                .flex_1()
                 .min_w_0()
-                .text_xs()
-                .font_family(MONO_FONT)
-                .text_color(Palette::ink_secondary())
-                .truncate()
-                .child(value.to_string()),
+                .h_flex()
+                .justify_end()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .font_family(MONO_FONT)
+                        .text_color(Palette::ink_secondary())
+                        .child(value.to_string()),
+                ),
         )
 }

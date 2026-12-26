@@ -1,8 +1,8 @@
 use crate::mega_client::normalize_remote_folder;
 use crate::secrets::SecretStore;
 use crate::state::{
-    is_valid_email, AccountRecord, AppState, AutoSelectPolicy, CollisionStrategy, JobActionType,
-    ScheduledJob, StateStore,
+    is_valid_email, write_bytes_atomic, AccountRecord, AppState, AutoSelectPolicy,
+    CollisionStrategy, JobActionType, ScheduledJob, StateStore,
 };
 use crate::totp;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -14,15 +14,17 @@ use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use uuid::Uuid;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const ENCRYPTED_FORMAT: &str = "megapulse-vault-v1";
 pub const MIN_PASSPHRASE_LEN: usize = 12;
 const MAX_IMPORT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_IMPORT_ACCOUNTS: usize = 500;
+const MAX_IMPORT_JOBS: usize = 500;
 const ARGON2_M_COST_KIB: u32 = 65_536; // 64 MiB
 const ARGON2_T_COST: u32 = 3;
 const ARGON2_P_COST: u32 = 1;
@@ -42,6 +44,17 @@ pub struct ExportedAccount {
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp_secret: Option<String>,
+}
+
+impl Drop for ExportedAccount {
+    fn drop(&mut self) {
+        if let Some(ref mut pw) = self.password {
+            pw.zeroize();
+        }
+        if let Some(ref mut totp_s) = self.totp_secret {
+            totp_s.zeroize();
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -182,33 +195,6 @@ fn build_payload(
     })
 }
 
-fn write_file_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = dest.with_file_name(format!(".export-{}.tmp", Uuid::new_v4().simple()));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err).context("Could not write backup file");
-    }
-    if let Err(err) = fs::rename(&tmp, dest) {
-        if dest.exists() {
-            let _ = fs::remove_file(dest);
-            fs::rename(&tmp, dest).context("Could not finalize backup file")?;
-        } else {
-            let _ = fs::remove_file(&tmp);
-            return Err(err).context("Could not finalize backup file");
-        }
-    }
-    Ok(())
-}
-
 /// Exports accounts, credentials (passwords + TOTP), jobs, and portable settings into a
 /// passphrase-encrypted Argon2id + AES-256-GCM `.megapulse` vault file.
 pub fn export_encrypted_vault(
@@ -264,7 +250,7 @@ pub fn export_encrypted_vault(
     };
 
     let json = serde_json::to_vec_pretty(&envelope)?;
-    write_file_atomic(dest, &json)?;
+    write_bytes_atomic(dest, &json).context("Could not write encrypted backup file")?;
     Ok(account_count)
 }
 
@@ -274,21 +260,23 @@ pub fn export_config_only(state: &AppState, secrets: &dyn SecretStore, dest: &Pa
     let account_count = payload.accounts.len();
     let envelope = BackupEnvelope::ConfigOnly { payload };
     let json = serde_json::to_vec_pretty(&envelope)?;
-    write_file_atomic(dest, &json)?;
+    write_bytes_atomic(dest, &json).context("Could not write config-only backup file")?;
     Ok(account_count)
 }
 
 fn read_envelope(path: &Path) -> Result<BackupEnvelope> {
-    let meta = fs::metadata(path)
+    let file = File::open(path)
         .with_context(|| format!("Could not read backup file {}", path.display()))?;
-    if meta.len() > MAX_IMPORT_BYTES {
+    let mut raw = Vec::new();
+    file.take(MAX_IMPORT_BYTES + 1)
+        .read_to_end(&mut raw)
+        .with_context(|| format!("Could not read backup file {}", path.display()))?;
+    if raw.len() as u64 > MAX_IMPORT_BYTES {
         return Err(anyhow!(
             "Backup file exceeds maximum supported size (4 MB)."
         ));
     }
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("Could not read backup file {}", path.display()))?;
-    serde_json::from_str(&raw).context(
+    serde_json::from_slice(&raw).context(
         "File is not a valid MegaPulse backup (.megapulse encrypted vault or config-only JSON).",
     )
 }
@@ -363,17 +351,57 @@ pub fn import_backup_file(
     };
 
     // Validate all records upfront before mutating Credential Manager or state.json.
+    if payload.accounts.len() > MAX_IMPORT_ACCOUNTS {
+        return Err(anyhow!(
+            "Backup exceeds maximum supported account count ({MAX_IMPORT_ACCOUNTS})."
+        ));
+    }
+    if payload.jobs.len() > MAX_IMPORT_JOBS {
+        return Err(anyhow!(
+            "Backup exceeds maximum supported scheduled job count ({MAX_IMPORT_JOBS})."
+        ));
+    }
     for acc in &payload.accounts {
         if !is_valid_email(&acc.email) {
             return Err(anyhow!("Backup contains an invalid email address."));
         }
+        if acc.label.chars().count() > 128 {
+            return Err(anyhow!(
+                "Backup contains an account label longer than 128 characters."
+            ));
+        }
         let _ = normalize_remote_folder(&acc.maintenance_folder)
             .map_err(|e| anyhow!("Backup contains an invalid maintenance folder: {e}"))?;
-        if let Some(ref secret) = acc.totp_secret {
-            if !secret.trim().is_empty() {
-                totp::validate_totp_secret(secret)
-                    .map_err(|e| anyhow!("Backup contains an invalid TOTP secret: {e}"))?;
+        if !included_secrets
+            && (acc.password.as_deref().is_some_and(|p| !p.is_empty())
+                || acc
+                    .totp_secret
+                    .as_deref()
+                    .is_some_and(|t| !t.trim().is_empty()))
+        {
+            return Err(anyhow!(
+                "Config-only backup must not contain embedded passwords or 2FA secrets."
+            ));
+        }
+        if included_secrets {
+            if let Some(ref secret) = acc.totp_secret {
+                if !secret.trim().is_empty() {
+                    totp::validate_totp_secret(secret)
+                        .map_err(|e| anyhow!("Backup contains an invalid TOTP secret: {e}"))?;
+                }
             }
+        }
+    }
+    for job in &payload.jobs {
+        if job.interval_hours == 0 || job.interval_hours > 8760 {
+            return Err(anyhow!(
+                "Backup contains a scheduled job with an invalid interval (must be 1–8760 hours)."
+            ));
+        }
+        if job.name.trim().is_empty() || job.name.chars().count() > 128 {
+            return Err(anyhow!(
+                "Backup contains a scheduled job with an invalid name."
+            ));
         }
     }
 
@@ -393,16 +421,22 @@ pub fn import_backup_file(
             skipped_existing += 1;
             continue;
         }
-        let pw = exp
-            .password
-            .as_ref()
-            .filter(|p| !p.is_empty())
-            .map(|p| Zeroizing::new(p.clone()));
-        let totp_s = exp
-            .totp_secret
-            .as_ref()
-            .filter(|t| !t.trim().is_empty())
-            .map(|t| Zeroizing::new(t.trim().to_string()));
+        let pw = if included_secrets {
+            exp.password
+                .as_ref()
+                .filter(|p| !p.is_empty())
+                .map(|p| Zeroizing::new(p.clone()))
+        } else {
+            None
+        };
+        let totp_s = if included_secrets {
+            exp.totp_secret
+                .as_ref()
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| Zeroizing::new(t.trim().to_string()))
+        } else {
+            None
+        };
         let folder = normalize_remote_folder(&exp.maintenance_folder)
             .map(|f| f.trim_start_matches('/').to_string())
             .unwrap_or_else(|_| "mega-keepalive".to_string());
@@ -445,7 +479,6 @@ pub fn import_backup_file(
         }
     }
 
-    let imported_accounts = new_accounts.len();
     let records_to_push: Vec<AccountRecord> =
         new_accounts.into_iter().map(|(rec, _, _)| rec).collect();
     let exported_jobs = payload.jobs;
@@ -453,9 +486,14 @@ pub fn import_backup_file(
     let auto_policy = payload.auto_account_policy;
 
     let update_res = store.update(|s| {
+        let mut inserted_accounts = 0usize;
+        let mut raced_duplicate_ids = Vec::new();
         for rec in records_to_push {
             if !s.has_email(&rec.email, None) {
                 s.accounts.push(rec);
+                inserted_accounts += 1;
+            } else {
+                raced_duplicate_ids.push(rec.id);
             }
         }
         let mut imported_jobs = 0usize;
@@ -481,19 +519,26 @@ pub fn import_backup_file(
         }
         s.settings.collision_strategy = collision_strategy;
         s.settings.auto_account_policy = auto_policy;
-        Ok(imported_jobs)
+        Ok((inserted_accounts, imported_jobs, raced_duplicate_ids))
     });
 
     match update_res {
-        Ok((fresh, imported_jobs)) => Ok((
-            fresh,
-            ImportSummary {
-                imported_accounts,
-                skipped_existing,
-                imported_jobs,
-                included_secrets,
-            },
-        )),
+        Ok((fresh, (inserted_accounts, imported_jobs, raced_duplicate_ids))) => {
+            for dup_id in &raced_duplicate_ids {
+                if written_ids.contains(dup_id) {
+                    let _ = secrets.delete_all_for_account(*dup_id);
+                }
+            }
+            Ok((
+                fresh,
+                ImportSummary {
+                    imported_accounts: inserted_accounts,
+                    skipped_existing: skipped_existing + raced_duplicate_ids.len(),
+                    imported_jobs,
+                    included_secrets,
+                },
+            ))
+        }
         Err(err) => {
             for id in written_ids {
                 let _ = secrets.delete_all_for_account(id);
@@ -506,6 +551,7 @@ pub fn import_backup_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::Mutex;
 
     #[derive(Default)]

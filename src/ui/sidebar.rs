@@ -1,5 +1,5 @@
 use crate::state::TransferStatus;
-use crate::ui::theme::{status_pill, Palette};
+use crate::ui::theme::{status_pill, truncated_line, Palette};
 use crate::ui::{MegaManagerApp, NavSection, UpdateUiState, BRAND_LOGO_ASSET};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -16,10 +16,10 @@ impl MegaManagerApp {
             .filter(|t| t.status == TransferStatus::Running)
             .count();
         let active_mount_count = self.fuse_mounts.iter().filter(|m| m.is_enabled).count();
-        let active_session_name = self
+        let active_session_account = self
             .active_session_account
             .and_then(|id| self.state.find_account(id))
-            .map(|a| a.display_name().to_string());
+            .map(|a| (a.display_name().to_string(), a.email.clone()));
 
         div()
             .w(px(236.0))
@@ -58,24 +58,27 @@ impl MegaManagerApp {
                     )
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .v_flex()
                             .gap(px(1.0))
                             .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(Palette::ink_primary())
-                                    .truncate()
-                                    .child("MegaPulse"),
+                                div().w_full().h_flex().child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(Palette::ink_primary())
+                                        .child("MegaPulse"),
+                                ),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(Palette::ink_muted())
-                                    .truncate()
-                                    .child(format!("v{} · MEGAcmd", env!("CARGO_PKG_VERSION"))),
-                            ),
+                            .child(truncated_line(
+                                format!("v{} · MEGAcmd", env!("CARGO_PKG_VERSION")),
+                                Palette::ink_muted(),
+                                false,
+                            )),
                     ),
             )
             // Scrollable Navigation Items (flush left-aligned with right-pinned badges)
@@ -91,28 +94,47 @@ impl MegaManagerApp {
                             .pr(px(4.0))
                             .children(NavSection::all().iter().copied().map(|section| {
                                 let active = self.nav == section;
-                                let badge = match section {
+                                let badge: Option<(String, Hsla, Hsla)> = match section {
                                     NavSection::Accounts if !self.state.accounts.is_empty() => {
-                                        Some(self.state.accounts.len().to_string())
+                                        Some((
+                                            self.state.accounts.len().to_string(),
+                                            Palette::surface_hover(),
+                                            Palette::ink_secondary(),
+                                        ))
                                     }
-                                    NavSection::Files if active_mount_count > 0 => {
-                                        Some(format!("{active_mount_count}M"))
-                                    }
-                                    NavSection::Transfers if active_transfers > 0 => {
-                                        Some(active_transfers.to_string())
-                                    }
-                                    NavSection::Scheduler if !self.state.jobs.is_empty() => {
-                                        Some(self.state.jobs.len().to_string())
-                                    }
-                                    NavSection::Settings
-                                        if matches!(
-                                            self.update_state,
-                                            UpdateUiState::Available(_)
-                                                | UpdateUiState::ReadyToRestart(_)
-                                        ) =>
-                                    {
-                                        Some("New".to_string())
-                                    }
+                                    NavSection::Files if active_mount_count > 0 => Some((
+                                        format!("{active_mount_count}M"),
+                                        Palette::fresh_bg(),
+                                        Palette::fresh_ink(),
+                                    )),
+                                    NavSection::Transfers if active_transfers > 0 => Some((
+                                        active_transfers.to_string(),
+                                        Palette::info_bg(),
+                                        Palette::info_ink(),
+                                    )),
+                                    NavSection::Scheduler if !self.state.jobs.is_empty() => Some((
+                                        self.state.jobs.len().to_string(),
+                                        Palette::surface_hover(),
+                                        Palette::ink_secondary(),
+                                    )),
+                                    NavSection::Settings => match &self.update_state {
+                                        UpdateUiState::Available(_) => Some((
+                                            "New".to_string(),
+                                            Palette::info_bg(),
+                                            Palette::info_ink(),
+                                        )),
+                                        UpdateUiState::Downloading { .. } => Some((
+                                            "…".to_string(),
+                                            Palette::info_bg(),
+                                            Palette::info_ink(),
+                                        )),
+                                        UpdateUiState::ReadyToRestart(_) => Some((
+                                            "Ready".to_string(),
+                                            Palette::fresh_bg(),
+                                            Palette::fresh_ink(),
+                                        )),
+                                        _ => None,
+                                    },
                                     _ => None,
                                 };
 
@@ -172,16 +194,17 @@ impl MegaManagerApp {
                                                     .child(section.label()),
                                             ),
                                     )
-                                    .when_some(badge, |el, b| {
+                                    .when_some(badge, |el, (b, bg, fg)| {
                                         el.child(
                                             div()
                                                 .flex_shrink_0()
                                                 .px(px(7.0))
                                                 .py(px(1.0))
                                                 .rounded(px(999.0))
-                                                .bg(Palette::surface_hover())
+                                                .bg(bg)
                                                 .text_xs()
-                                                .text_color(Palette::ink_secondary())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(fg)
                                                 .child(b),
                                         )
                                     })
@@ -216,22 +239,28 @@ impl MegaManagerApp {
                                     .size(px(7.0))
                                     .flex_shrink_0()
                                     .rounded_full()
-                                    .bg(if active_session_name.is_some() {
+                                    .bg(if active_session_account.is_some() {
                                         Palette::fresh_ink()
                                     } else {
                                         Palette::ink_muted()
                                     }),
                             ),
                     )
-                    .child(match active_session_name {
-                        Some(name) => {
-                            let tip = SharedString::from(format!("Active MEGAcmd session: {name}"));
+                    .child(match active_session_account {
+                        Some((display_name, email)) => {
+                            let show_email = !display_name.eq_ignore_ascii_case(&email);
+                            let tip = SharedString::from(if show_email {
+                                format!("Active MEGAcmd session: {display_name} ({email})")
+                            } else {
+                                format!("Active MEGAcmd session: {email}")
+                            });
                             div()
                                 .id("sidebar-session-btn")
                                 .w_full()
-                                .min_w_0()
+                                .h_flex()
+                                .items_center()
                                 .px(px(6.0))
-                                .py(px(4.0))
+                                .py(px(5.0))
                                 .rounded(px(6.0))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(Palette::surface_hover()))
@@ -245,20 +274,48 @@ impl MegaManagerApp {
                                 }))
                                 .child(
                                     div()
-                                        .w_full()
+                                        .flex_1()
                                         .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(Palette::ink_primary())
-                                        .child(name),
+                                        .v_flex()
+                                        .gap(px(1.0))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h_flex()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(Palette::ink_primary())
+                                                        .child(display_name),
+                                                ),
+                                        )
+                                        .when(show_email, |el| {
+                                            el.child(
+                                                div()
+                                                    .w_full()
+                                                    .h_flex()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(Palette::ink_muted())
+                                                            .child(email),
+                                                    ),
+                                            )
+                                        }),
                                 )
                                 .into_any_element()
                         }
                         None => div()
                             .text_xs()
                             .text_color(Palette::ink_secondary())
-                            .child("Idle (no active mount)")
+                            .child("No active session")
                             .into_any_element(),
                     })
                     .when(active_mount_count > 0, |el| {

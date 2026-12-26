@@ -10,6 +10,7 @@ mod startup;
 mod state;
 mod task_scheduler;
 mod totp;
+mod tray;
 mod ui;
 mod updater;
 

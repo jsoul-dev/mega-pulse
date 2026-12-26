@@ -14,6 +14,7 @@ use crate::runner::{MfaPromptFuture, RefreshCallbacks};
 use crate::secrets::SecretStore;
 use crate::state::{AppState, JobActionType, RunLogEntry, ScheduledJob, StateStore};
 use crate::task_scheduler::{self, TaskCadence, TaskScheduleStatus};
+use crate::tray::{TrayCommand, TrayController};
 use crate::updater::{self, AvailableUpdate, StagedUpdate};
 use chrono::Utc;
 use gpui::prelude::FluentBuilder as _;
@@ -171,7 +172,14 @@ pub enum UiEvent {
         progress: f32,
     },
     UpdateStaged(Result<StagedUpdate, String>),
-    PromptImportPassphrase(std::path::PathBuf),
+    PromptImportPassphrase {
+        path: std::path::PathBuf,
+        error: Option<String>,
+    },
+    BackupBusy(bool),
+    TrayOpen,
+    TrayRefreshDue,
+    TrayQuit,
     ToastSuccess(String),
     ToastWarning(String),
     ToastError(String),
@@ -228,6 +236,10 @@ pub struct MegaManagerApp {
 
     // In-app Serein-style auto-updater state
     pub update_state: UpdateUiState,
+    pub backup_busy: bool,
+
+    // Native Windows system tray controller (active only when close_to_tray is enabled)
+    pub tray: TrayController,
 
     // Diagnostics info
     pub megacmd_path_display: String,
@@ -399,6 +411,26 @@ impl MegaManagerApp {
             Err(_) => "Not detected — install from mega.io/cmd".to_string(),
         };
 
+        let tray_tx = event_tx.clone();
+        let tray = TrayController::start(state.settings.close_to_tray, move |cmd| {
+            let ev = match cmd {
+                TrayCommand::Open => UiEvent::TrayOpen,
+                TrayCommand::RefreshDue => UiEvent::TrayRefreshDue,
+                TrayCommand::Quit => UiEvent::TrayQuit,
+            };
+            let _ = tray_tx.send(ev);
+        });
+        let tray_for_close = tray.clone();
+        window.on_window_should_close(cx, move |_, _| {
+            if !tray_for_close.is_force_quit() && tray_for_close.is_close_to_tray_enabled() {
+                tray_for_close.hide_main_window();
+                false
+            } else {
+                tray_for_close.prepare_quit();
+                true
+            }
+        });
+
         Self {
             nav: NavSection::Dashboard,
             state,
@@ -434,6 +466,8 @@ impl MegaManagerApp {
             win_task_busy: true,
             win_task_seq: 1,
             update_state: UpdateUiState::Idle,
+            backup_busy: false,
+            tray,
             megacmd_path_display,
         }
     }
@@ -479,6 +513,9 @@ impl MegaManagerApp {
                 }
             }
             UiEvent::RequestMfa { email, tx } => {
+                // Ensure the window is visible if a tray-triggered refresh needs interactive 2FA.
+                self.tray.show_main_window();
+                window.activate_window();
                 self.open_mfa_dialog(email, tx, window, cx);
             }
             UiEvent::ActiveSessionChanged(id) => {
@@ -582,7 +619,7 @@ impl MegaManagerApp {
                     self.update_state = UpdateUiState::ReadyToRestart(staged);
                     window.push_notification(
                         Notification::success(format!(
-                            "MegaPulse v{ver} verified (SHA-256) and ready. Click Restart & Install Update."
+                            "MegaPulse v{ver} verified (SHA-256) and ready. Click Restart & Install v{ver}."
                         )),
                         cx,
                     );
@@ -592,8 +629,48 @@ impl MegaManagerApp {
                     window.push_notification(Notification::error(err), cx);
                 }
             },
-            UiEvent::PromptImportPassphrase(path) => {
-                self.open_import_passphrase_dialog(path, window, cx);
+            UiEvent::PromptImportPassphrase { path, error } => {
+                self.backup_busy = false;
+                self.open_import_passphrase_dialog(path, error, window, cx);
+            }
+            UiEvent::BackupBusy(busy) => {
+                self.backup_busy = busy;
+            }
+            UiEvent::TrayOpen => {
+                self.tray.show_main_window();
+                window.activate_window();
+            }
+            UiEvent::TrayRefreshDue => {
+                if self.state_load_error.is_some() {
+                    self.tray.show_main_window();
+                    window.activate_window();
+                } else if !self.is_busy {
+                    let now = Utc::now();
+                    let due: Vec<_> = self
+                        .state
+                        .accounts
+                        .iter()
+                        .filter(|a| a.is_due(now))
+                        .cloned()
+                        .collect();
+                    let targets = if !due.is_empty() {
+                        due
+                    } else {
+                        self.state
+                            .accounts
+                            .iter()
+                            .filter(|a| a.is_enabled)
+                            .cloned()
+                            .collect()
+                    };
+                    if !targets.is_empty() {
+                        self.start_refresh_targets(targets, window, cx);
+                    }
+                }
+            }
+            UiEvent::TrayQuit => {
+                self.tray.prepare_quit();
+                cx.quit();
             }
             UiEvent::ToastSuccess(msg) => {
                 self.file_op_busy = false;

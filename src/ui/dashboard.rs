@@ -1,6 +1,7 @@
 use crate::state::{format_bytes, format_relative_age, FreshnessStatus};
 use crate::ui::theme::{
-    card, freshness_pill, outcome_pill, progress_bar, status_pill, Palette, MONO_FONT,
+    card, freshness_pill, outcome_pill, progress_bar, status_pill, truncated_line, Palette,
+    MONO_FONT,
 };
 use crate::ui::{MegaManagerApp, NavSection};
 use chrono::Utc;
@@ -133,22 +134,26 @@ impl MegaManagerApp {
                             ),
                     ),
             )
-            // Aggregate storage + health strip
+            // Aggregate storage + health strip (plain flex_row keeps default align-items: stretch
+            // so both cards always match height; h_flex() would apply items_center()).
             .child(
                 div()
-                    .h_flex()
+                    .flex()
+                    .flex_row()
                     .flex_wrap()
                     .gap(px(14.0))
                     // Storage Pool Card
                     .child(
                         card()
                             .flex_1()
-                            .min_w(px(260.0))
+                            .min_w(px(300.0))
                             .v_flex()
+                            .justify_between()
                             .gap(px(12.0))
                             .child(
                                 div()
                                     .h_flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
                                     .gap(px(8.0))
@@ -193,8 +198,9 @@ impl MegaManagerApp {
                     .child(
                         card()
                             .flex_1()
-                            .min_w(px(260.0))
+                            .min_w(px(300.0))
                             .v_flex()
+                            .justify_between()
                             .gap(px(12.0))
                             .child(
                                 div()
@@ -294,24 +300,22 @@ impl MegaManagerApp {
                                     .v_flex()
                                     .gap(px(2.0))
                                     .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(Palette::ink_primary())
-                                            .truncate()
-                                            .child(acc.display_name().to_string()),
+                                        div().w_full().h_flex().child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(Palette::ink_primary())
+                                                .child(acc.display_name().to_string()),
+                                        ),
                                     )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(Palette::ink_muted())
-                                            .truncate()
-                                            .child(format!(
-                                                "{} · {}",
-                                                acc.email,
-                                                acc.quota_summary()
-                                            )),
-                                    ),
+                                    .child(truncated_line(
+                                        format!("{} · {}", acc.email, acc.quota_summary()),
+                                        Palette::ink_muted(),
+                                        false,
+                                    )),
                             )
                             .child(
                                 div()
@@ -404,10 +408,18 @@ impl MegaManagerApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(Palette::ink_primary())
-                                    .child(entry.account_email.clone()),
+                                    .max_w(px(220.0))
+                                    .h_flex()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(Palette::ink_primary())
+                                            .child(entry.account_email.clone()),
+                                    ),
                             )
                             .child(
                                 div()
