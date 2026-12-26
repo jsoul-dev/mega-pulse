@@ -1021,31 +1021,46 @@ impl MegaManagerApp {
                                 )
                             })
                             .when_some(staged_for_restart, |el, staged| {
+                                let restarting = self.update_restarting;
                                 el.child(
                                     Button::new("upd-restart")
                                         .small()
                                         .primary()
-                                        .disabled(self.is_busy)
-                                        .label(format!("Restart & Install v{}", staged.version))
+                                        .loading(restarting)
+                                        .disabled(self.is_busy || restarting)
+                                        .label(if restarting {
+                                            "Preparing Restart…".to_string()
+                                        } else {
+                                            format!("Restart & Install v{}", staged.version)
+                                        })
                                         .on_click(cx.listener(move |app, _, window, cx| {
                                             let staged = staged.clone();
                                             app.guard_session_switch(
                                                 "Unmount & Restart",
-                                                move |app, window, cx| {
-                                                    match updater::launch_swap_helper(&staged) {
-                                                        Ok(()) => {
-                                                            app.tray.prepare_quit();
-                                                            cx.quit();
-                                                        }
-                                                        Err(err) => {
-                                                            window.push_notification(
-                                                                Notification::error(
-                                                                    err.to_string(),
-                                                                ),
-                                                                cx,
-                                                            );
-                                                        }
+                                                move |app, _window, cx| {
+                                                    if app.update_restarting {
+                                                        return;
                                                     }
+                                                    app.update_restarting = true;
+                                                    let tx = app.event_tx.clone();
+                                                    let staged = staged.clone();
+                                                    app.rt.spawn(async move {
+                                                        let res = tokio::task::spawn_blocking(
+                                                            move || {
+                                                                updater::launch_swap_helper(&staged)
+                                                                    .map_err(|e| e.to_string())
+                                                            },
+                                                        )
+                                                        .await
+                                                        .unwrap_or_else(|e| {
+                                                            Err(format!(
+                                                                "Update helper task failed: {e}"
+                                                            ))
+                                                        });
+                                                        let _ =
+                                                            tx.send(UiEvent::UpdateSwapPrepared(res));
+                                                    });
+                                                    cx.notify();
                                                 },
                                                 window,
                                                 cx,

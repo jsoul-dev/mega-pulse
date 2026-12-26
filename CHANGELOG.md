@@ -4,6 +4,11 @@ All notable changes to **MEGA Pulse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - 2026-12-27
+
+### Fixed
+- **In-App Auto-Updater Swap Reliability**: Fixed a Windows `CreateProcessW` flag conflict (`CREATE_NO_WINDOW | DETACHED_PROCESS`) that caused `powershell.exe` to exit silently without swapping `mega-pulse.exe`, replaced PowerShell 5.1-incompatible `Split-Path -LiteralPath` with `[System.IO.Path]::GetDirectoryName`, added a Serein-style pre-quit `helper-ready` / `commit` handshake (so MEGA Pulse never quits blindly if the helper fails and restarts sub-second once ready), and synced `DisplayVersion` in Windows Installed Apps on self-update.
+
 ## [1.0.2] - 2026-12-27
 
 ### Changed

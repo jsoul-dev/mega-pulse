@@ -172,6 +172,7 @@ pub enum UiEvent {
         progress: f32,
     },
     UpdateStaged(Result<StagedUpdate, String>),
+    UpdateSwapPrepared(Result<(), String>),
     PromptImportPassphrase {
         path: std::path::PathBuf,
         error: Option<String>,
@@ -236,6 +237,7 @@ pub struct MegaManagerApp {
 
     // In-app Serein-style auto-updater state
     pub update_state: UpdateUiState,
+    pub update_restarting: bool,
     pub backup_busy: bool,
 
     // Native Windows system tray controller (active only when close_to_tray is enabled)
@@ -470,6 +472,7 @@ impl MegaManagerApp {
             win_task_busy: true,
             win_task_seq: 1,
             update_state: UpdateUiState::Idle,
+            update_restarting: false,
             backup_busy: false,
             tray,
             megacmd_path_display,
@@ -630,6 +633,16 @@ impl MegaManagerApp {
                 }
                 Err(err) => {
                     self.update_state = UpdateUiState::Error(err.clone());
+                    window.push_notification(Notification::error(err), cx);
+                }
+            },
+            UiEvent::UpdateSwapPrepared(res) => match res {
+                Ok(()) => {
+                    self.tray.prepare_quit();
+                    cx.quit();
+                }
+                Err(err) => {
+                    self.update_restarting = false;
                     window.push_notification(Notification::error(err), cx);
                 }
             },

@@ -439,9 +439,12 @@ fn verify_install_dir_writable(exe_path: &Path) -> Result<()> {
     }
 }
 
-/// Pure-ASCII static PowerShell swap script: receives all paths strictly via
-/// UTF-16 `CreateProcessW` environment variables (`$env:MEGAPULSE_*`), completely eliminating
-/// PowerShell 5.1 quote breakout (including Unicode smart quotes) and ANSI codepage mojibake.
+/// Pure-ASCII static PowerShell swap script modeled on Serein's `WINDOWS_HELPER`:
+/// - Receives all paths strictly via UTF-16 `CreateProcessW` environment variables (`$env:MEGAPULSE_*`),
+///   completely eliminating PowerShell 5.1 quote breakout (including Unicode smart quotes) and ANSI mojibake.
+/// - Signals `MEGAPULSE_READY_FILE` immediately after starting so MEGA Pulse never quits blindly if
+///   PowerShell fails to boot, and stays warm in memory for a sub-second swap once `MEGAPULSE_COMMIT_FILE` arrives.
+/// - Syncs per-user NSIS `DisplayVersion` in `HKCU` Installed Apps after swapping.
 #[cfg(windows)]
 const STATIC_SWAP_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 $pidToWait = [int]$env:MEGAPULSE_PID
@@ -449,10 +452,24 @@ $target = $env:MEGAPULSE_TARGET
 $staged = $env:MEGAPULSE_STAGED
 $backup = $env:MEGAPULSE_BACKUP
 $stageDir = $env:MEGAPULSE_STAGE_DIR
-try { Wait-Process -Id $pidToWait -Timeout 30 -ErrorAction SilentlyContinue } catch {}
-Start-Sleep -Milliseconds 250
+$readyFile = $env:MEGAPULSE_READY_FILE
+$commitFile = $env:MEGAPULSE_COMMIT_FILE
+$newVer = $env:MEGAPULSE_VERSION
+[System.IO.File]::WriteAllText($readyFile, [string]$PID)
+while (-not (Test-Path -LiteralPath $commitFile)) {
+  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {
+    if (Test-Path -LiteralPath $commitFile) { break }
+    exit 0
+  }
+  Start-Sleep -Milliseconds 100
+}
+$proc = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue
+if ($proc) {
+  try { [void]$proc.WaitForExit(30000) } catch {}
+}
+Start-Sleep -Milliseconds 120
 $swapped = $false
-for ($i = 0; $i -lt 20; $i++) {
+for ($i = 0; $i -lt 25; $i++) {
   try {
     if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
     Move-Item -LiteralPath $target -Destination $backup -Force
@@ -465,24 +482,50 @@ for ($i = 0; $i -lt 20; $i++) {
       throw
     }
   } catch {
-    Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds 250
   }
 }
 if ($swapped) {
   Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-  Start-Process -FilePath $target
+  $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MEGA Pulse'
+  if ($newVer -and (Test-Path -LiteralPath $uninstallKey)) {
+    Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayVersion' -Value $newVer -ErrorAction SilentlyContinue
+  }
+  $workDir = [System.IO.Path]::GetDirectoryName($target)
+  try { Start-Process -FilePath $target -WorkingDirectory $workDir } catch {}
 }
 Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
 "#;
 
-/// Spawns a detached, hidden Windows swap helper (`CREATE_NO_WINDOW`) that waits for the
-/// current MegaPulse PID to exit, atomically swaps `mega-pulse.exe` (with `.old` rollback
-/// safety), cleans up staging, and immediately relaunches the updated binary.
+#[cfg(windows)]
+fn read_pipe_tail(pipe: Option<impl Read>) -> String {
+    let Some(r) = pipe else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    let _ = r.take(2048).read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf);
+    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    sanitize_untrusted_text(&compact)
+        .chars()
+        .take(300)
+        .collect()
+}
+
+/// Spawns a detached, hidden Windows swap helper (`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`),
+/// waits for its `helper-ready` handshake (keeping MEGA Pulse open with diagnostics if PowerShell
+/// fails to start), then writes the unique `commit-<nonce>` marker so the warm helper swaps
+/// `mega-pulse.exe` and relaunches sub-second as soon as MEGA Pulse exits.
+///
+/// IMPORTANT: Never combine `CREATE_NO_WINDOW` (`0x0800_0000`) with `DETACHED_PROCESS`
+/// (`0x0000_0008`) — they are mutually exclusive in Win32 `CreateProcessW` and cause
+/// `powershell.exe` to exit silently with code 0 without executing the script.
 #[cfg(windows)]
 pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const HELPER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
     let current_exe = std::env::current_exe().context("Could not determine current executable")?;
     verify_install_dir_writable(&current_exe)?;
@@ -497,9 +540,10 @@ pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
     }
 
     let pid = std::process::id();
-    let script_path = staged
-        .staging_dir
-        .join(format!("apply-update-{}.ps1", Uuid::new_v4().simple()));
+    let nonce = Uuid::new_v4().simple().to_string();
+    let script_path = staged.staging_dir.join(format!("apply-update-{nonce}.ps1"));
+    let ready_path = staged.staging_dir.join(format!("helper-ready-{nonce}"));
+    let commit_path = staged.staging_dir.join(format!("commit-{nonce}"));
 
     let mut f = OpenOptions::new()
         .write(true)
@@ -515,13 +559,17 @@ pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
 
     let backup_path = current_exe.with_extension("exe.old");
-    let spawn_res = std::process::Command::new(ps_exe)
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+    let mut child = match std::process::Command::new(ps_exe)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .current_dir(std::env::temp_dir())
         .env("MEGAPULSE_PID", pid.to_string())
         .env("MEGAPULSE_TARGET", &current_exe)
         .env("MEGAPULSE_STAGED", &staged.extracted_exe)
         .env("MEGAPULSE_BACKUP", &backup_path)
         .env("MEGAPULSE_STAGE_DIR", &staged.staging_dir)
+        .env("MEGAPULSE_READY_FILE", &ready_path)
+        .env("MEGAPULSE_COMMIT_FILE", &commit_path)
+        .env("MEGAPULSE_VERSION", &staged.version)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -532,15 +580,54 @@ pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
         .arg(&script_path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = fs::remove_file(&script_path);
+            return Err(err).context("Failed to launch Windows update swap helper");
+        }
+    };
 
-    if let Err(err) = spawn_res {
-        let _ = fs::remove_file(&script_path);
-        return Err(err).context("Failed to launch Windows update swap helper");
+    // Serein-style pre-quit handshake: wait until the helper confirms it is alive & waiting.
+    let deadline = Instant::now() + HELPER_READY_TIMEOUT;
+    loop {
+        if ready_path.is_file() {
+            fs::write(&commit_path, b"commit")
+                .context("Could not signal update helper to commit")?;
+            return Ok(());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            let tail = read_pipe_tail(child.stderr.take());
+            let code = status
+                .code()
+                .map(|c| format!(" (exit code {c})"))
+                .unwrap_or_default();
+            let detail = if tail.is_empty() {
+                String::new()
+            } else {
+                format!(" Output: {tail}")
+            };
+            return Err(anyhow!(
+                "Update helper exited before it was ready{code}. MEGA Pulse will remain open.{detail}"
+            ));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let tail = read_pipe_tail(child.stderr.take());
+            let detail = if tail.is_empty() {
+                String::new()
+            } else {
+                format!(" Output: {tail}")
+            };
+            return Err(anyhow!(
+                "Update helper did not become ready within 15s. MEGA Pulse will remain open.{detail}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
-
-    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -604,5 +691,71 @@ mod tests {
         assert!(extract_exe_from_zip(&bad_zip, &bad_dir).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn static_swap_script_executes_hidden_and_replaces_target() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+        let root = std::env::temp_dir().join(format!("megapulse-swap-test-{}", Uuid::new_v4()));
+        let stage_dir = root.join("stage");
+        fs::create_dir_all(&stage_dir).unwrap();
+
+        let target = root.join("target.bin");
+        let staged = stage_dir.join("target.bin");
+        let backup = root.join("target.bin.old");
+        let ready_file = stage_dir.join("helper-ready");
+        let commit_file = stage_dir.join("commit");
+        let script_path = stage_dir.join("apply-update-test.ps1");
+
+        fs::write(&target, b"OLD_BINARY_PAYLOAD").unwrap();
+        fs::write(&staged, b"NEW_BINARY_PAYLOAD").unwrap();
+        fs::write(&script_path, STATIC_SWAP_SCRIPT).unwrap();
+
+        let ps_exe = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+
+        // Use current PID during handshake so the helper stays alive waiting on commit_file,
+        // or pre-write commit_file and verify helper-ready + swap with a non-existent PID.
+        let mut child = std::process::Command::new(ps_exe)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+            .current_dir(std::env::temp_dir())
+            .env("MEGAPULSE_PID", "99999999")
+            .env("MEGAPULSE_TARGET", &target)
+            .env("MEGAPULSE_STAGED", &staged)
+            .env("MEGAPULSE_BACKUP", &backup)
+            .env("MEGAPULSE_STAGE_DIR", &stage_dir)
+            .env("MEGAPULSE_READY_FILE", &ready_file)
+            .env("MEGAPULSE_COMMIT_FILE", &commit_file)
+            .env("MEGAPULSE_VERSION", "")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn powershell swap helper");
+
+        // Pre-write commit immediately after ready appears (or before if PID already exited).
+        fs::write(&commit_file, b"commit").unwrap();
+        let status = child.wait().expect("wait swap helper");
+
+        assert!(status.success(), "swap script failed: {status}");
+        assert_eq!(fs::read(&target).unwrap(), b"NEW_BINARY_PAYLOAD");
+        assert!(!backup.exists(), "backup .old file should be removed");
+        assert!(!stage_dir.exists(), "staging dir should be cleaned up");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
