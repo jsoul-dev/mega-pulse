@@ -4,6 +4,12 @@ All notable changes to **MEGA Pulse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-27
+
+### Changed
+- **Brand Naming (`MEGA Pulse`)**: Standardized all user-facing display strings across the window title, sidebar, tray tooltip/menu, dialogs, settings, CLI help, NSIS installer, and documentation to **MEGA Pulse**.
+- **Default Maintenance Folder & Heartbeat**: Switched default remote maintenance folder and heartbeat prefix from `mega-keepalive` / `.mega-keepalive-` to **`mega-pulse`** / **`.mega-pulse-`**, with automatic one-time migration of existing default folders and backward-compatible cleanup of any leftover `.mega-keepalive-*.txt` orphans.
+
 ## [1.0.1] - 2026-12-27
 
 ### Added
