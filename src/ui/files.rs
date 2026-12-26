@@ -249,13 +249,28 @@ impl MegaManagerApp {
                                     .items_center()
                                     .gap(px(12.0))
                                     .child(
-                                        Switch::new("fuse-ro-sw")
-                                            .checked(self.fuse_read_only)
-                                            .label("Read-only")
-                                            .on_click(cx.listener(|app, checked, _, cx| {
-                                                app.fuse_read_only = *checked;
-                                                cx.notify();
-                                            })),
+                                        div()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div().flex_shrink_0().child(
+                                                    Switch::new("fuse-ro-sw")
+                                                        .checked(self.fuse_read_only)
+                                                        .on_click(cx.listener(
+                                                            |app, checked, _, cx| {
+                                                                app.fuse_read_only = *checked;
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(Palette::ink_secondary())
+                                                    .child("Read-only"),
+                                            ),
                                     )
                                     .child(
                                         Button::new("fuse-mount-btn")

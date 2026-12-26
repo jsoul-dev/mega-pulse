@@ -36,6 +36,10 @@ Project design taste rules for **MEGA Pulse** (Rust + GPUI). Every rule traces d
   Why: GPUI's Taffy layout engine collapses bare `.truncate()` children inside `.v_flex()`/block containers down to `...`; an `.h_flex()` parent with `.flex_1().min_w_0()` gives the text track a definite bounded width, and a `Tooltip` keeps the full value inspectable.
   <!-- 2026-12-27: "also the megacmdsession only shows 3 dots instead of the label or name or email" -->
 
+- **Never use `gpui_component::switch::Switch::label(...)`; always pair an unlabeled `.flex_shrink_0()` `Switch` with a separate text `div()` in an `.h_flex()` row.**
+  Why: `gpui-component 0.5.1`'s built-in `Switch::label(...)` compresses the switch thumb track and overlaps the first letter of the label text.
+  <!-- 2026-12-27: screenshot of Export Accounts switch overlapping "Encrypt with..." -->
+
 ## Interaction
 
 - **Never open a Windows console window on desktop GUI launch.**

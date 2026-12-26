@@ -202,15 +202,31 @@ impl MegaManagerApp {
                         .when(has_existing_totp, |el| {
                             let clear_toggle = clear_totp_state.clone();
                             el.child(
-                                Switch::new("clear-totp-sw")
-                                    .checked(clear_checked)
-                                    .label("Remove saved TOTP secret")
-                                    .on_click(move |checked, _, cx| {
-                                        clear_toggle.update(cx, |v, cx| {
-                                            *v = *checked;
-                                            cx.notify();
-                                        });
-                                    }),
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_sm()
+                                            .text_color(Palette::ink_primary())
+                                            .child("Remove saved TOTP secret"),
+                                    )
+                                    .child(
+                                        div().flex_shrink_0().child(
+                                            Switch::new("clear-totp-sw")
+                                                .checked(clear_checked)
+                                                .on_click(move |checked, _, cx| {
+                                                    clear_toggle.update(cx, |v, cx| {
+                                                        *v = *checked;
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        ),
+                                    ),
                             )
                         })
                         .child(
@@ -970,18 +986,34 @@ impl MegaManagerApp {
                         .gap(px(12.0))
                         .when_some(current_err, |el, msg| el.child(error_callout(msg)))
                         .child(
-                            Switch::new("exp-enc-sw")
-                                .checked(encrypted)
-                                .label("Encrypt with passphrase (include passwords & 2FA secrets)")
-                                .on_click(move |checked, _, cx| {
-                                    err_sw.update(cx, |e, _| {
-                                        *e = None;
-                                    });
-                                    enc_sw.update(cx, |v, cx| {
-                                        *v = *checked;
-                                        cx.notify();
-                                    });
-                                }),
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .text_color(Palette::ink_primary())
+                                        .child("Encrypt with passphrase (include passwords & 2FA secrets)"),
+                                )
+                                .child(
+                                    div().flex_shrink_0().child(
+                                        Switch::new("exp-enc-sw")
+                                            .checked(encrypted)
+                                            .on_click(move |checked, _, cx| {
+                                                err_sw.update(cx, |e, _| {
+                                                    *e = None;
+                                                });
+                                                enc_sw.update(cx, |v, cx| {
+                                                    *v = *checked;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    ),
+                                ),
                         )
                         .when(encrypted, |el| {
                             el.child(
