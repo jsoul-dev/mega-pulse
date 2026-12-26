@@ -1,0 +1,748 @@
+mod accounts;
+mod dashboard;
+mod dialogs;
+mod files;
+mod ops;
+mod scheduler;
+mod settings_logs;
+mod sidebar;
+pub mod theme;
+mod transfers;
+
+use crate::mega_client::{self, FuseMountInfo, RefreshStep, RemoteEntry};
+use crate::runner::{MfaPromptFuture, RefreshCallbacks};
+use crate::secrets::SecretStore;
+use crate::state::{AppState, JobActionType, RunLogEntry, ScheduledJob, StateStore};
+use crate::task_scheduler::{self, TaskCadence, TaskScheduleStatus};
+use crate::updater::{self, AvailableUpdate, StagedUpdate};
+use chrono::Utc;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_component::input::InputState;
+use gpui_component::notification::Notification;
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::theme::{Theme, ThemeMode};
+use gpui_component::{IconName, Root, StyledExt as _, WindowExt as _};
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use theme::Palette;
+use tokio::runtime::Runtime;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+pub const BRAND_LOGO_ASSET: &str = "brand/pulse-cloud-white.svg";
+const PULSE_CLOUD_WHITE_SVG: &[u8] =
+    include_bytes!("../../assets/logo/megapulse-symbol-white.svg");
+
+struct MegaAssets;
+
+impl AssetSource for MegaAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == BRAND_LOGO_ASSET {
+            return Ok(Some(Cow::Borrowed(PULSE_CLOUD_WHITE_SVG)));
+        }
+        gpui_component_assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut items = gpui_component_assets::Assets.list(path)?;
+        if path.is_empty() || path == "brand" {
+            items.push(SharedString::from(BRAND_LOGO_ASSET));
+        }
+        Ok(items)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavSection {
+    Dashboard,
+    Accounts,
+    Files,
+    Transfers,
+    Scheduler,
+    Settings,
+    Logs,
+}
+
+impl NavSection {
+    pub fn all() -> &'static [NavSection] {
+        &[
+            NavSection::Dashboard,
+            NavSection::Accounts,
+            NavSection::Files,
+            NavSection::Transfers,
+            NavSection::Scheduler,
+            NavSection::Settings,
+            NavSection::Logs,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NavSection::Dashboard => "Dashboard",
+            NavSection::Accounts => "Accounts",
+            NavSection::Files => "Files & Mount",
+            NavSection::Transfers => "Transfers",
+            NavSection::Scheduler => "Scheduler",
+            NavSection::Settings => "Settings",
+            NavSection::Logs => "Activity Logs",
+        }
+    }
+
+    pub fn icon(self) -> IconName {
+        match self {
+            NavSection::Dashboard => IconName::LayoutDashboard,
+            NavSection::Accounts => IconName::CircleUser,
+            NavSection::Files => IconName::FolderOpen,
+            NavSection::Transfers => IconName::ArrowUp,
+            NavSection::Scheduler => IconName::Calendar,
+            NavSection::Settings => IconName::Settings,
+            NavSection::Logs => IconName::SquareTerminal,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LiveStep {
+    pub label: String,
+    pub progress: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFilter {
+    All,
+    Ok,
+    Skipped2Fa,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub enum UpdateUiState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(AvailableUpdate),
+    Downloading { version: String, progress: f32 },
+    ReadyToRestart(StagedUpdate),
+    Error(String),
+}
+
+pub enum UiEvent {
+    StateUpdated(AppState),
+    StepUpdate(Uuid, RefreshStep),
+    AccountRunFinished(Uuid),
+    BatchFinished {
+        message: String,
+        is_error: bool,
+        session_cleared: bool,
+    },
+    RequestMfa {
+        email: String,
+        tx: oneshot::Sender<Option<Zeroizing<String>>>,
+    },
+    ActiveSessionChanged(Option<Uuid>),
+    RemoteDirLoaded {
+        request_seq: u64,
+        account_id: Uuid,
+        path: String,
+        entries: Vec<RemoteEntry>,
+        mounts: Vec<FuseMountInfo>,
+    },
+    RemoteOpError {
+        request_seq: Option<u64>,
+        message: String,
+    },
+    FuseMountsUpdated(Vec<FuseMountInfo>),
+    FuseOpFinished,
+    WinTaskFinished {
+        seq: u64,
+        status: Option<TaskScheduleStatus>,
+        applied_cadence: Option<TaskCadence>,
+    },
+    UpdateCheckFinished {
+        manual: bool,
+        result: Result<Option<AvailableUpdate>, String>,
+    },
+    UpdateDownloadProgress {
+        version: String,
+        progress: f32,
+    },
+    UpdateStaged(Result<StagedUpdate, String>),
+    PromptImportPassphrase(std::path::PathBuf),
+    ToastSuccess(String),
+    ToastWarning(String),
+    ToastError(String),
+    CopyAndToast {
+        text: String,
+        message: String,
+    },
+}
+
+pub struct MegaManagerApp {
+    pub nav: NavSection,
+    pub state: AppState,
+    pub state_load_error: Option<String>,
+    pub store: StateStore,
+    pub secrets: Arc<dyn SecretStore>,
+    pub rt: Arc<Runtime>,
+    pub mega_op_lock: Arc<tokio::sync::Mutex<()>>,
+    pub event_tx: tokio::sync::mpsc::UnboundedSender<UiEvent>,
+
+    // Live refresh state
+    pub is_busy: bool,
+    pub active_steps: HashMap<Uuid, LiveStep>,
+
+    // Active MEGAcmd session & Remote Files state
+    pub active_session_account: Option<Uuid>,
+    pub browser_account_id: Option<Uuid>,
+    pub browser_path: String,
+    pub browser_entries: Vec<RemoteEntry>,
+    pub browser_loading: bool,
+    pub file_op_busy: bool,
+    pub fuse_busy: bool,
+    pub browser_request_seq: u64,
+    pub browser_error: Option<String>,
+    pub browser_search: Entity<InputState>,
+    pub fuse_mounts: Vec<FuseMountInfo>,
+    pub fuse_read_only: bool,
+    pub winfsp_installed: bool,
+
+    // Logs & Undo state
+    pub log_filter: LogFilter,
+    pub log_search: Entity<InputState>,
+    pub undo_cleared_history: Option<Vec<RunLogEntry>>,
+
+    // Scheduler inline form state
+    pub new_job_interval_hours: u32,
+    pub new_job_action: JobActionType,
+    pub new_job_account_id: Option<Uuid>,
+
+    // Windows Task Scheduler 1-click toggle state
+    pub win_task_status: TaskScheduleStatus,
+    pub win_task_cadence: TaskCadence,
+    pub win_task_busy: bool,
+    pub win_task_seq: u64,
+
+    // In-app Serein-style auto-updater state
+    pub update_state: UpdateUiState,
+
+    // Diagnostics info
+    pub megacmd_path_display: String,
+}
+
+impl MegaManagerApp {
+    fn new(
+        store: StateStore,
+        secrets: Arc<dyn SecretStore>,
+        rt: Arc<Runtime>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (mut state, state_load_error) = match store.load() {
+            Ok(s) => (s, None),
+            Err(err) => (AppState::default(), Some(err.to_string())),
+        };
+
+        // Reconcile any transfers left in Running state from an interrupted session.
+        if state_load_error.is_none() && state.reconcile_interrupted_transfers() > 0 {
+            if let Ok((fresh, ())) = store.update(|s| {
+                s.reconcile_interrupted_transfers();
+                Ok(())
+            }) {
+                state = fresh;
+            }
+        }
+
+        let first_account_id = state.accounts.first().map(|a| a.id);
+        let browser_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files…"));
+        let log_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search logs…"));
+
+        cx.observe(&browser_search, |_, _, cx| cx.notify()).detach();
+        cx.observe(&log_search, |_, _, cx| cx.notify()).detach();
+
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<UiEvent>();
+
+        // Pump async Tokio events onto the GPUI foreground window.
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(ev) = event_rx.recv().await {
+                let updated = this.update_in(cx, |app, window, cx| {
+                    app.handle_ui_event(ev, window, cx);
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let mega_op_lock = Arc::new(tokio::sync::Mutex::new(()));
+
+        // Startup probe: detect any already-logged-in MEGAcmd session, enforce HTTPS on it,
+        // and populate active WinFsp mounts.
+        {
+            let probe_lock = Arc::clone(&mega_op_lock);
+            let probe_tx = event_tx.clone();
+            let probe_accounts: Vec<(Uuid, String)> = state
+                .accounts
+                .iter()
+                .map(|a| (a.id, a.email.clone()))
+                .collect();
+            rt.spawn(async move {
+                let _guard = probe_lock.lock().await;
+                if let Ok(Some(email)) = mega_client::current_whoami().await {
+                    let _ = mega_client::ensure_https_enabled().await;
+                    if let Some((id, _)) = probe_accounts
+                        .iter()
+                        .find(|(_, e)| e.eq_ignore_ascii_case(&email))
+                    {
+                        let _ = probe_tx.send(UiEvent::ActiveSessionChanged(Some(*id)));
+                    }
+                }
+                if let Ok(mounts) = mega_client::list_fuse_mounts().await {
+                    if !mounts.is_empty() {
+                        let _ = probe_tx.send(UiEvent::FuseMountsUpdated(mounts));
+                    }
+                }
+            });
+        }
+
+        // Startup probe: query Windows Task Scheduler status asynchronously (seq = 1).
+        {
+            let task_tx = event_tx.clone();
+            rt.spawn(async move {
+                let status = task_scheduler::query_scheduled_task().await;
+                let _ = task_tx.send(UiEvent::WinTaskFinished {
+                    seq: 1,
+                    status: Some(status),
+                    applied_cadence: None,
+                });
+            });
+        }
+
+        // Silent startup update check (2s delay so startup stays instant; skips network errors quietly).
+        {
+            let upd_tx = event_tx.clone();
+            rt.spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let res = updater::check_for_updates().await.map_err(|e| e.to_string());
+                let _ = upd_tx.send(UiEvent::UpdateCheckFinished {
+                    manual: false,
+                    result: res,
+                });
+            });
+        }
+
+        // Background in-app scheduler ticker (checks every 60s for due enabled jobs).
+        let tick_store = store.clone();
+        let tick_secrets = Arc::clone(&secrets);
+        let bg_lock = Arc::clone(&mega_op_lock);
+        let tick_tx = event_tx.clone();
+        rt.spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(60));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let load_store = tick_store.clone();
+                let Ok(Ok(current)) =
+                    tokio::task::spawn_blocking(move || load_store.load()).await
+                else {
+                    continue;
+                };
+                let now = Utc::now();
+                let due_jobs: Vec<ScheduledJob> = current
+                    .jobs
+                    .iter()
+                    .filter(|j| j.is_enabled && j.next_run_at.is_some_and(|n| n <= now))
+                    .cloned()
+                    .collect();
+                if due_jobs.is_empty() {
+                    continue;
+                }
+                let _guard = bg_lock.lock().await;
+                if let Ok(mounts) = mega_client::list_fuse_mounts().await {
+                    let active_mounts = mounts.iter().filter(|m| m.is_enabled).count();
+                    let _ = tick_tx.send(UiEvent::FuseMountsUpdated(mounts));
+                    if active_mounts > 0 {
+                        let _ = tick_tx.send(UiEvent::ToastWarning(
+                            "Skipped scheduled job because a WinFsp mount is active. Unmount first or run manually."
+                                .to_string(),
+                        ));
+                        continue;
+                    }
+                }
+                for job in due_jobs {
+                    let Some(acc) = current.find_account(job.account_id) else {
+                        continue;
+                    };
+                    if !acc.is_enabled {
+                        continue;
+                    }
+                    let _ = ops::execute_scheduled_job(
+                        acc,
+                        &job,
+                        &tick_store,
+                        tick_secrets.as_ref(),
+                        &tick_tx,
+                        false,
+                    )
+                    .await;
+                    let _ = tick_tx.send(UiEvent::AccountRunFinished(acc.id));
+                }
+            }
+        });
+
+        let megacmd_path_display = match mega_client::locate_mega_client() {
+            Ok(p) => p.display().to_string(),
+            Err(_) => "Not detected — install from mega.io/cmd".to_string(),
+        };
+
+        Self {
+            nav: NavSection::Dashboard,
+            state,
+            state_load_error,
+            store,
+            secrets,
+            rt,
+            mega_op_lock,
+            event_tx,
+            is_busy: false,
+            active_steps: HashMap::new(),
+            active_session_account: None,
+            browser_account_id: first_account_id,
+            browser_path: "/".to_string(),
+            browser_entries: Vec::new(),
+            browser_loading: false,
+            file_op_busy: false,
+            fuse_busy: false,
+            browser_request_seq: 0,
+            browser_error: None,
+            browser_search,
+            fuse_mounts: Vec::new(),
+            fuse_read_only: false,
+            winfsp_installed: mega_client::is_winfsp_installed(),
+            log_filter: LogFilter::All,
+            log_search,
+            undo_cleared_history: None,
+            new_job_interval_hours: 720,
+            new_job_action: JobActionType::TouchMaintenanceFile,
+            new_job_account_id: first_account_id,
+            win_task_status: TaskScheduleStatus::default(),
+            win_task_cadence: TaskCadence::Monthly,
+            win_task_busy: true,
+            win_task_seq: 1,
+            update_state: UpdateUiState::Idle,
+            megacmd_path_display,
+        }
+    }
+
+    fn handle_ui_event(&mut self, ev: UiEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            UiEvent::StateUpdated(fresh) => {
+                self.state = fresh;
+                if self.browser_account_id.is_none() {
+                    self.browser_account_id = self.state.accounts.first().map(|a| a.id);
+                }
+                if self.new_job_account_id.is_none() {
+                    self.new_job_account_id = self.state.accounts.first().map(|a| a.id);
+                }
+            }
+            UiEvent::StepUpdate(id, step) => {
+                self.active_steps.insert(
+                    id,
+                    LiveStep {
+                        label: step.label().to_string(),
+                        progress: step.progress_fraction(),
+                    },
+                );
+            }
+            UiEvent::AccountRunFinished(id) => {
+                self.active_steps.remove(&id);
+            }
+            UiEvent::BatchFinished {
+                message,
+                is_error,
+                session_cleared,
+            } => {
+                self.is_busy = false;
+                self.active_steps.clear();
+                if session_cleared {
+                    self.active_session_account = None;
+                    self.fuse_mounts.clear();
+                }
+                if is_error {
+                    window.push_notification(Notification::error(message), cx);
+                } else {
+                    window.push_notification(Notification::success(message), cx);
+                }
+            }
+            UiEvent::RequestMfa { email, tx } => {
+                self.open_mfa_dialog(email, tx, window, cx);
+            }
+            UiEvent::ActiveSessionChanged(id) => {
+                self.active_session_account = id;
+            }
+            UiEvent::RemoteDirLoaded {
+                request_seq,
+                account_id,
+                path,
+                entries,
+                mounts,
+            } => {
+                if request_seq < self.browser_request_seq {
+                    return;
+                }
+                self.browser_loading = false;
+                self.file_op_busy = false;
+                self.browser_error = None;
+                self.browser_account_id = Some(account_id);
+                self.active_session_account = Some(account_id);
+                self.browser_path = path;
+                self.browser_entries = entries;
+                self.fuse_mounts = mounts;
+            }
+            UiEvent::RemoteOpError {
+                request_seq,
+                message,
+            } => {
+                if let Some(seq) = request_seq {
+                    if seq < self.browser_request_seq {
+                        return;
+                    }
+                }
+                self.browser_loading = false;
+                self.file_op_busy = false;
+                self.fuse_busy = false;
+                self.browser_error = Some(message.clone());
+                window.push_notification(Notification::error(message), cx);
+            }
+            UiEvent::FuseMountsUpdated(mounts) => {
+                self.fuse_mounts = mounts;
+                self.fuse_busy = false;
+            }
+            UiEvent::FuseOpFinished => {
+                self.fuse_busy = false;
+            }
+            UiEvent::WinTaskFinished {
+                seq,
+                status,
+                applied_cadence,
+            } => {
+                if seq < self.win_task_seq {
+                    return;
+                }
+                if let Some(st) = status {
+                    if let Some(cad) = applied_cadence.or(st.cadence) {
+                        self.win_task_cadence = cad;
+                    }
+                    self.win_task_status = st;
+                } else if let Some(cad) = applied_cadence {
+                    self.win_task_cadence = cad;
+                }
+                self.win_task_busy = false;
+            }
+            UiEvent::UpdateCheckFinished { manual, result } => match result {
+                Ok(Some(avail)) => {
+                    let ver = avail.version.clone();
+                    self.update_state = UpdateUiState::Available(avail);
+                    window.push_notification(
+                        Notification::info(format!(
+                            "MegaPulse v{ver} is available — open Settings → Software Updates to install."
+                        )),
+                        cx,
+                    );
+                }
+                Ok(None) => {
+                    if manual {
+                        self.update_state = UpdateUiState::UpToDate;
+                        window.push_notification(
+                            Notification::success(format!(
+                                "MegaPulse v{} is up to date.",
+                                env!("CARGO_PKG_VERSION")
+                            )),
+                            cx,
+                        );
+                    }
+                }
+                Err(err) => {
+                    if manual {
+                        self.update_state = UpdateUiState::Error(err.clone());
+                        window.push_notification(Notification::error(err), cx);
+                    }
+                }
+            },
+            UiEvent::UpdateDownloadProgress { version, progress } => {
+                self.update_state = UpdateUiState::Downloading { version, progress };
+            }
+            UiEvent::UpdateStaged(res) => match res {
+                Ok(staged) => {
+                    let ver = staged.version.clone();
+                    self.update_state = UpdateUiState::ReadyToRestart(staged);
+                    window.push_notification(
+                        Notification::success(format!(
+                            "MegaPulse v{ver} verified (SHA-256) and ready. Click Restart & Install Update."
+                        )),
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    self.update_state = UpdateUiState::Error(err.clone());
+                    window.push_notification(Notification::error(err), cx);
+                }
+            },
+            UiEvent::PromptImportPassphrase(path) => {
+                self.open_import_passphrase_dialog(path, window, cx);
+            }
+            UiEvent::ToastSuccess(msg) => {
+                self.file_op_busy = false;
+                window.push_notification(Notification::success(msg), cx);
+            }
+            UiEvent::ToastWarning(msg) => {
+                window.push_notification(Notification::warning(msg), cx);
+            }
+            UiEvent::ToastError(msg) => {
+                self.file_op_busy = false;
+                self.fuse_busy = false;
+                window.push_notification(Notification::error(msg), cx);
+            }
+            UiEvent::CopyAndToast { text, message } => {
+                self.file_op_busy = false;
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                window.push_notification(Notification::success(message), cx);
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Render for MegaManagerApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dialog_layer = Root::render_dialog_layer(window, cx);
+        let notification_layer = Root::render_notification_layer(window, cx);
+
+        div()
+            .size_full()
+            .h_flex()
+            .bg(Palette::canvas())
+            .text_color(Palette::ink_primary())
+            .child(self.render_sidebar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .relative()
+                    .child(
+                        div()
+                            .size_full()
+                            .overflow_y_scrollbar()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(1160.0))
+                                    .mx_auto()
+                                    .v_flex()
+                                    .gap(px(16.0))
+                                    .pt(px(24.0))
+                                    .pb(px(36.0))
+                                    .pl(px(28.0))
+                                    .pr(px(38.0))
+                                    .when_some(self.state_load_error.clone(), |el, err| {
+                                        el.child(
+                                            theme::error_callout(format!(
+                                                "State file failed to load (edits paused to protect your data): {err}"
+                                            ))
+                                            .p(px(12.0)),
+                                        )
+                                    })
+                                    .child(match self.nav {
+                                        NavSection::Dashboard => {
+                                            self.render_dashboard(cx).into_any_element()
+                                        }
+                                        NavSection::Accounts => {
+                                            self.render_accounts(cx).into_any_element()
+                                        }
+                                        NavSection::Files => {
+                                            self.render_files(cx).into_any_element()
+                                        }
+                                        NavSection::Transfers => {
+                                            self.render_transfers(cx).into_any_element()
+                                        }
+                                        NavSection::Scheduler => {
+                                            self.render_scheduler(cx).into_any_element()
+                                        }
+                                        NavSection::Settings => {
+                                            self.render_settings(cx).into_any_element()
+                                        }
+                                        NavSection::Logs => self.render_logs(cx).into_any_element(),
+                                    }),
+                            ),
+                    ),
+            )
+            .children(dialog_layer)
+            .children(notification_layer)
+    }
+}
+
+pub struct EventCallbacks {
+    pub tx: tokio::sync::mpsc::UnboundedSender<UiEvent>,
+    pub interactive_mfa: bool,
+}
+
+impl RefreshCallbacks for EventCallbacks {
+    fn on_step(&mut self, account_id: Uuid, step: RefreshStep) {
+        let _ = self.tx.send(UiEvent::StepUpdate(account_id, step));
+    }
+
+    fn request_mfa_code(&mut self, _account_id: Uuid, email: &str) -> MfaPromptFuture {
+        if !self.interactive_mfa {
+            return Box::pin(async { None });
+        }
+        let (tx, rx) = oneshot::channel();
+        let _ = self.tx.send(UiEvent::RequestMfa {
+            email: email.to_string(),
+            tx,
+        });
+        Box::pin(async move { rx.await.ok().flatten() })
+    }
+}
+
+pub fn run_gui(
+    store: StateStore,
+    secrets: Arc<dyn SecretStore>,
+    rt: Arc<Runtime>,
+) -> anyhow::Result<()> {
+    let app = Application::new().with_assets(MegaAssets);
+    app.run(move |cx| {
+        gpui_component::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        theme::apply_app_theme(cx);
+
+        let window_opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1160.0), px(760.0)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(860.0), px(580.0))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(crate::single_instance::WINDOW_TITLE.into()),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            ..Default::default()
+        };
+
+        let store = store.clone();
+        let secrets = Arc::clone(&secrets);
+        let rt = Arc::clone(&rt);
+
+        let _ = cx.open_window(window_opts, move |window, cx| {
+            let view = cx.new(|cx| MegaManagerApp::new(store, secrets, rt, window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        });
+    });
+    Ok(())
+}

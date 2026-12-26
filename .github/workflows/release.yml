@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows Portable ZIP & NSIS Installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine release tag and version
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart("v", "V")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests & clippy gate
+        run: |
+          cargo test --locked
+          cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Stage portable ZIP and build NSIS installer
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          New-Item -ItemType Directory -Force -Path dist, dist-installer, release-artifacts | Out-Null
+
+          Copy-Item target\release\mega-pulse.exe dist\mega-pulse.exe
+          Copy-Item README.md dist\README.md
+          Copy-Item LICENSE dist\LICENSE
+
+          # 1. Portable ZIP (also consumed by the in-app SHA-256 verified auto-updater)
+          $zipName = "mega-pulse-$tag-windows-x64-portable.zip"
+          Compress-Archive -Path dist\mega-pulse.exe, dist\README.md, dist\LICENSE -DestinationPath "release-artifacts\$zipName" -Force
+
+          # 2. Per-user NSIS Windows Installer
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            $env:Path = "C:\Program Files (x86)\NSIS;$env:Path"
+          }
+          makensis "/DVERSION=$ver" "/DDIST_DIR=..\..\dist" "/DOUTPUT_DIR=..\..\dist-installer" packaging\windows\installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+          $setupName = "mega-pulse-v$ver-windows-x64-setup.exe"
+          Copy-Item "dist-installer\$setupName" "release-artifacts\$setupName"
+
+          # 3. SHA256SUMS.txt (used by users and the in-app auto-updater)
+          $lines = @()
+          foreach ($f in @($zipName, $setupName)) {
+            $hash = (Get-FileHash "release-artifacts\$f" -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$hash  $f"
+          }
+          (($lines -join "`n") + "`n") | Set-Content -Path "release-artifacts\SHA256SUMS.txt" -Encoding utf8NoBOM -NoNewline
+
+          Get-ChildItem release-artifacts | Format-Table Name, Length
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: MegaPulse ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            release-artifacts/mega-pulse-*-windows-x64-portable.zip
+            release-artifacts/mega-pulse-*-windows-x64-setup.exe
+            release-artifacts/SHA256SUMS.txt

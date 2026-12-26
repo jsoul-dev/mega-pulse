@@ -1,0 +1,99 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod backup;
+mod cli;
+mod mega_client;
+mod runner;
+mod secrets;
+mod single_instance;
+mod startup;
+mod state;
+mod task_scheduler;
+mod totp;
+mod ui;
+mod updater;
+
+use crate::cli::CliArgs;
+use crate::secrets::OsKeyringStore;
+use crate::single_instance::{mutex_name_for_state_path, SingleInstanceGuard};
+use crate::state::StateStore;
+use clap::Parser;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+#[cfg(windows)]
+fn attach_parent_console_if_cli() {
+    if std::env::args_os().len() > 1 {
+        const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    #[cfg(windows)]
+    attach_parent_console_if_cli();
+
+    let args = CliArgs::parse();
+
+    let store = match args.state_path {
+        Some(path) => StateStore::with_path(path),
+        None => match StateStore::default_location() {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+
+    // Enforce single desktop GUI instance before spinning up the Tokio runtime;
+    // headless `--run-all` CLI runs bypass this so Windows Task Scheduler can run concurrently.
+    let _instance_guard: Option<SingleInstanceGuard> = if !args.run_all {
+        let mutex_name = mutex_name_for_state_path(store.path());
+        match SingleInstanceGuard::try_acquire(&mutex_name, true) {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => return ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("warning: could not initialize single-instance guard: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => Arc::new(rt),
+        Err(err) => {
+            eprintln!("error: failed to initialize async runtime: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let secrets = Arc::new(OsKeyringStore);
+
+    if args.run_all {
+        let code = rt.block_on(runner::run_headless(
+            args.only_due,
+            &store,
+            secrets.as_ref(),
+        ));
+        return ExitCode::from(code as u8);
+    }
+
+    if let Err(err) = ui::run_gui(store, secrets, rt) {
+        eprintln!("error: {err}");
+        return ExitCode::from(1);
+    }
+
+    ExitCode::SUCCESS
+}

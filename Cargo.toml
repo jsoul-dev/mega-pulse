@@ -1,0 +1,40 @@
+[package]
+name = "mega-pulse"
+version = "1.0.0"
+edition = "2021"
+description = "Native Rust + GPUI desktop manager, keepalive heartbeat daemon, file browser, and WinFsp mounter for MEGA.nz accounts"
+license = "MIT"
+repository = "https://github.com/jsoul-dev/mega-pulse"
+homepage = "https://github.com/jsoul-dev/mega-pulse"
+readme = "README.md"
+keywords = ["mega", "megacmd", "keepalive", "gpui", "winfsp"]
+categories = ["gui", "command-line-utilities"]
+
+[dependencies]
+aes-gcm = "0.10"
+anyhow = "1.0"
+argon2 = "0.5"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+directories = "6.0"
+futures-util = "0.3"
+gpui = "0.2.2"
+gpui-component = "0.5.1"
+gpui-component-assets = "0.5.1"
+keyring = { version = "3.6", features = ["windows-native"] }
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+rfd = "0.18"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "time", "sync", "process"] }
+totp-rs = { version = "6.0", features = ["otpauth"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
+zeroize = "1.8"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+embed-resource = "3"

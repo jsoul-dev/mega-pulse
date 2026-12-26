@@ -1,0 +1,11 @@
+/target
+/dist
+/dist-installer
+/release-artifacts
+/.verify-evidence
+/.agents
+/AGENTS.md
+/WORKFLOW.md
+**/*.rs.bk
+*.pdb
+*.megapulse

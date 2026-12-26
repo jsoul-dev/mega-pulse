@@ -1,0 +1,279 @@
+use crate::state::TransferStatus;
+use crate::ui::theme::{status_pill, Palette};
+use crate::ui::{MegaManagerApp, NavSection, UpdateUiState, BRAND_LOGO_ASSET};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{Icon, StyledExt as _};
+
+impl MegaManagerApp {
+    pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_transfers = self
+            .state
+            .transfers
+            .iter()
+            .filter(|t| t.status == TransferStatus::Running)
+            .count();
+        let active_mount_count = self.fuse_mounts.iter().filter(|m| m.is_enabled).count();
+        let active_session_name = self
+            .active_session_account
+            .and_then(|id| self.state.find_account(id))
+            .map(|a| a.display_name().to_string());
+
+        div()
+            .w(px(236.0))
+            .flex_shrink_0()
+            .h_full()
+            .bg(Palette::sidebar())
+            .border_r_1()
+            .border_color(Palette::border())
+            .v_flex()
+            .p(px(14.0))
+            .gap(px(12.0))
+            // Brand Header (pinned top)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h_flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(6.0))
+                    .py(px(6.0))
+                    .child(
+                        div()
+                            .size(px(34.0))
+                            .flex_shrink_0()
+                            .rounded(px(9.0))
+                            .bg(Palette::mega_red())
+                            .items_center()
+                            .justify_center()
+                            .flex()
+                            .child(
+                                svg()
+                                    .path(BRAND_LOGO_ASSET)
+                                    .size(px(23.0))
+                                    .text_color(gpui::white()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .v_flex()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(Palette::ink_primary())
+                                    .truncate()
+                                    .child("MegaPulse"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(Palette::ink_muted())
+                                    .truncate()
+                                    .child(format!("v{} · MEGAcmd", env!("CARGO_PKG_VERSION"))),
+                            ),
+                    ),
+            )
+            // Scrollable Navigation Items (flush left-aligned with right-pinned badges)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap(px(4.0))
+                            .pr(px(4.0))
+                            .children(NavSection::all().iter().copied().map(|section| {
+                                let active = self.nav == section;
+                                let badge = match section {
+                                    NavSection::Accounts if !self.state.accounts.is_empty() => {
+                                        Some(self.state.accounts.len().to_string())
+                                    }
+                                    NavSection::Files if active_mount_count > 0 => {
+                                        Some(format!("{active_mount_count}M"))
+                                    }
+                                    NavSection::Transfers if active_transfers > 0 => {
+                                        Some(active_transfers.to_string())
+                                    }
+                                    NavSection::Scheduler if !self.state.jobs.is_empty() => {
+                                        Some(self.state.jobs.len().to_string())
+                                    }
+                                    NavSection::Settings
+                                        if matches!(
+                                            self.update_state,
+                                            UpdateUiState::Available(_)
+                                                | UpdateUiState::ReadyToRestart(_)
+                                        ) =>
+                                    {
+                                        Some("New".to_string())
+                                    }
+                                    _ => None,
+                                };
+
+                                div()
+                                    .id(SharedString::from(format!("nav-{section:?}")))
+                                    .w_full()
+                                    .h(px(36.0))
+                                    .px(px(10.0))
+                                    .rounded(px(9.0))
+                                    .h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .cursor_pointer()
+                                    .when(active, |el| el.bg(Palette::surface_elevated()))
+                                    .when(!active, |el| {
+                                        el.hover(|s| s.bg(Palette::surface_hover()))
+                                            .active(|s| s.bg(Palette::surface_active()))
+                                    })
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.nav = section;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_flex()
+                                            .items_center()
+                                            .gap(px(10.0))
+                                            .child(
+                                                Icon::new(section.icon())
+                                                    .size(px(15.0))
+                                                    .flex_shrink_0()
+                                                    .text_color(if active {
+                                                        Palette::info_ink()
+                                                    } else {
+                                                        Palette::ink_muted()
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_weight(if active {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(if active {
+                                                        Palette::ink_primary()
+                                                    } else {
+                                                        Palette::ink_secondary()
+                                                    })
+                                                    .child(section.label()),
+                                            ),
+                                    )
+                                    .when_some(badge, |el, b| {
+                                        el.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(7.0))
+                                                .py(px(1.0))
+                                                .rounded(px(999.0))
+                                                .bg(Palette::surface_hover())
+                                                .text_xs()
+                                                .text_color(Palette::ink_secondary())
+                                                .child(b),
+                                        )
+                                    })
+                            })),
+                    ),
+            )
+            // Active Session & WinFsp Mount Footer (pinned bottom)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .p(px(11.0))
+                    .rounded(px(10.0))
+                    .bg(Palette::surface())
+                    .border_1()
+                    .border_color(Palette::border())
+                    .v_flex()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Palette::ink_muted())
+                                    .child("MEGAcmd Session"),
+                            )
+                            .child(
+                                div()
+                                    .size(px(7.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(if active_session_name.is_some() {
+                                        Palette::fresh_ink()
+                                    } else {
+                                        Palette::ink_muted()
+                                    }),
+                            ),
+                    )
+                    .child(match active_session_name {
+                        Some(name) => {
+                            let tip = SharedString::from(format!("Active MEGAcmd session: {name}"));
+                            div()
+                                .id("sidebar-session-btn")
+                                .w_full()
+                                .min_w_0()
+                                .px(px(6.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(Palette::surface_hover()))
+                                .active(|s| s.bg(Palette::surface_active()))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                })
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.nav = NavSection::Files;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Palette::ink_primary())
+                                        .child(name),
+                                )
+                                .into_any_element()
+                        }
+                        None => div()
+                            .text_xs()
+                            .text_color(Palette::ink_secondary())
+                            .child("Idle (no active mount)")
+                            .into_any_element(),
+                    })
+                    .when(active_mount_count > 0, |el| {
+                        let mount_label = if active_mount_count == 1 {
+                            "1 WinFsp Mount".to_string()
+                        } else {
+                            format!("{active_mount_count} WinFsp Mounts")
+                        };
+                        el.child(status_pill(
+                            mount_label,
+                            Palette::fresh_bg(),
+                            Palette::fresh_border(),
+                            Palette::fresh_ink(),
+                        ))
+                    }),
+            )
+    }
+}
