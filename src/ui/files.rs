@@ -612,6 +612,13 @@ impl MegaManagerApp {
                                             && filtered_entries.is_empty(),
                                         |el| {
                                             let is_filtered = !search_raw.is_empty();
+                                            let dir_loaded = self
+                                                .browser_loaded_for
+                                                .as_ref()
+                                                .is_some_and(|(id, p)| {
+                                                    Some(*id) == selected_account_id
+                                                        && p == &self.browser_path
+                                                });
                                             el.child(
                                                 div()
                                                     .v_flex()
@@ -624,10 +631,36 @@ impl MegaManagerApp {
                                                             .text_color(Palette::ink_muted())
                                                             .child(if is_filtered {
                                                                 format!("No files match \"{search_raw}\".")
-                                                            } else {
+                                                            } else if dir_loaded {
                                                                 "This folder is empty.".to_string()
+                                                            } else {
+                                                                "Directory not loaded yet.".to_string()
                                                             }),
                                                     )
+                                                    .when(!is_filtered && !dir_loaded, |el| {
+                                                        el.when_some(
+                                                            selected_account_id,
+                                                            |el, acc_id| {
+                                                                let path = self.browser_path.clone();
+                                                                el.child(
+                                                                    Button::new("files-load-now")
+                                                                        .small()
+                                                                        .primary()
+                                                                        .label("Load Files")
+                                                                        .on_click(cx.listener(
+                                                                            move |app, _, window, cx| {
+                                                                                app.load_remote_directory(
+                                                                                    acc_id,
+                                                                                    path.clone(),
+                                                                                    window,
+                                                                                    cx,
+                                                                                );
+                                                                            },
+                                                                        )),
+                                                                )
+                                                            },
+                                                        )
+                                                    })
                                                     .when(is_filtered, |el| {
                                                         el.child(
                                                             Button::new("files-clear-filter")

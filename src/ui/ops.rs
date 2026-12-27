@@ -320,6 +320,35 @@ impl MegaManagerApp {
         self.load_remote_directory(account_id, "/".to_string(), window, cx);
     }
 
+    /// Automatically loads the current directory when the user opens Files & Mount
+    /// while MEGAcmd is already logged in (e.g. an existing session detected at startup),
+    /// so the file list never falsely shows "This folder is empty." before first load.
+    pub fn ensure_active_session_loaded(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.browser_loading {
+            return;
+        }
+        let Some(active_id) = self.active_session_account else {
+            return;
+        };
+        if self.browser_loaded_for.is_none() {
+            self.browser_account_id = Some(active_id);
+        }
+        if self.browser_account_id != Some(active_id) {
+            return;
+        }
+        let already_loaded = self
+            .browser_loaded_for
+            .as_ref()
+            .is_some_and(|(id, p)| *id == active_id && p == &self.browser_path);
+        if !already_loaded {
+            self.load_remote_directory(active_id, self.browser_path.clone(), window, cx);
+        }
+    }
+
     pub fn load_remote_directory(
         &mut self,
         account_id: Uuid,

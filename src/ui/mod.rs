@@ -209,6 +209,7 @@ pub struct MegaManagerApp {
     pub browser_account_id: Option<Uuid>,
     pub browser_path: String,
     pub browser_entries: Vec<RemoteEntry>,
+    pub browser_loaded_for: Option<(Uuid, String)>,
     pub browser_loading: bool,
     pub file_op_busy: bool,
     pub fuse_busy: bool,
@@ -452,6 +453,7 @@ impl MegaManagerApp {
             browser_account_id: first_account_id,
             browser_path: "/".to_string(),
             browser_entries: Vec::new(),
+            browser_loaded_for: None,
             browser_loading: false,
             file_op_busy: false,
             fuse_busy: false,
@@ -511,6 +513,7 @@ impl MegaManagerApp {
                 self.active_steps.clear();
                 if session_cleared {
                     self.active_session_account = None;
+                    self.browser_loaded_for = None;
                     self.fuse_mounts.clear();
                 }
                 if is_error {
@@ -527,6 +530,19 @@ impl MegaManagerApp {
             }
             UiEvent::ActiveSessionChanged(id) => {
                 self.active_session_account = id;
+                match id {
+                    Some(active_id) => {
+                        if self.browser_loaded_for.is_none() {
+                            self.browser_account_id = Some(active_id);
+                        }
+                        if self.nav == NavSection::Files {
+                            self.ensure_active_session_loaded(window, cx);
+                        }
+                    }
+                    None => {
+                        self.browser_loaded_for = None;
+                    }
+                }
             }
             UiEvent::RemoteDirLoaded {
                 request_seq,
@@ -543,6 +559,7 @@ impl MegaManagerApp {
                 self.browser_error = None;
                 self.browser_account_id = Some(account_id);
                 self.active_session_account = Some(account_id);
+                self.browser_loaded_for = Some((account_id, path.clone()));
                 self.browser_path = path;
                 self.browser_entries = entries;
                 self.fuse_mounts = mounts;

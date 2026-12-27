@@ -154,8 +154,11 @@ impl MegaManagerApp {
                                         el.hover(|s| s.bg(Palette::surface_hover()))
                                             .active(|s| s.bg(Palette::surface_active()))
                                     })
-                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                    .on_click(cx.listener(move |app, _, window, cx| {
                                         app.nav = section;
+                                        if section == NavSection::Files {
+                                            app.ensure_active_session_loaded(window, cx);
+                                        }
                                         cx.notify();
                                     }))
                                     .child(
@@ -268,8 +271,12 @@ impl MegaManagerApp {
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(tip.clone()).build(window, cx)
                                 })
-                                .on_click(cx.listener(|app, _, _, cx| {
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    if let Some(active_id) = app.active_session_account {
+                                        app.browser_account_id = Some(active_id);
+                                    }
                                     app.nav = NavSection::Files;
+                                    app.ensure_active_session_loaded(window, cx);
                                     cx.notify();
                                 }))
                                 .child(
