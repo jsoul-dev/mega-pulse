@@ -200,13 +200,23 @@ impl MegaManagerApp {
                             Input::new(&totp_input).mask_toggle(),
                         ))
                         .when(has_existing_totp, |el| {
-                            let clear_toggle = clear_totp_state.clone();
+                            let clear_toggle_sw = clear_totp_state.clone();
+                            let clear_toggle_row = clear_totp_state.clone();
                             el.child(
                                 div()
+                                    .id("clear-totp-row")
                                     .h_flex()
                                     .items_center()
                                     .justify_between()
                                     .gap(px(12.0))
+                                    .py(px(2.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        clear_toggle_row.update(cx, |v, cx| {
+                                            *v = !*v;
+                                            cx.notify();
+                                        });
+                                    })
                                     .child(
                                         div()
                                             .flex_1()
@@ -220,7 +230,7 @@ impl MegaManagerApp {
                                             Switch::new("clear-totp-sw")
                                                 .checked(clear_checked)
                                                 .on_click(move |checked, _, cx| {
-                                                    clear_toggle.update(cx, |v, cx| {
+                                                    clear_toggle_sw.update(cx, |v, cx| {
                                                         *v = *checked;
                                                         cx.notify();
                                                     });
@@ -483,13 +493,19 @@ impl MegaManagerApp {
         let name = account.display_name().to_string();
         let email = account.email.clone();
         let id = account.id;
+        let active_mount_count = if self.active_session_account == Some(id) {
+            self.fuse_mounts.iter().filter(|m| m.is_enabled).count()
+        } else {
+            0
+        };
 
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
+            let email_for_logout = email.clone();
             dialog
                 .title("Remove MEGA Account?")
                 .confirm()
-                .w(px(430.0))
+                .w(px(450.0))
                 .child(
                     div()
                         .v_flex()
@@ -499,15 +515,25 @@ impl MegaManagerApp {
                         .child(format!(
                             "Remove '{name}' ({email}) from MEGA Pulse? Its saved password and TOTP secret will be deleted from Windows Credential Manager."
                         ))
+                        .when(active_mount_count > 0, |el| {
+                            el.child(error_callout(format!(
+                                "This account currently has {active_mount_count} active WinFsp mount(s). Removing it will log out MEGAcmd, unmount those drives, and discard any pending local uploads."
+                            )))
+                        })
                         .child("Your remote MEGA.nz account and cloud files are not affected."),
                 )
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Remove Account")
+                        .ok_text(if active_mount_count > 0 {
+                            "Unmount & Remove Account"
+                        } else {
+                            "Remove Account"
+                        })
                         .ok_variant(ButtonVariant::Danger)
                         .cancel_text("Cancel"),
                 )
                 .on_ok(move |_, window, cx| {
+                    let email_for_logout = email_for_logout.clone();
                     view.update(cx, |app, cx| {
                         let vault_err = app.secrets.delete_all_for_account(id).err();
                         if app
@@ -529,9 +555,14 @@ impl MegaManagerApp {
                                 app.browser_loaded_for = None;
                                 app.fuse_mounts.clear();
                                 let lock = Arc::clone(&app.mega_op_lock);
+                                let expected_email = email_for_logout.clone();
                                 app.rt.spawn(async move {
                                     let _guard = lock.lock().await;
-                                    let _ = mega_client::logout_session().await;
+                                    // Verify the active session still belongs to the deleted account
+                                    // before logging out so a queued switch to another account is untouched.
+                                    if mega_client::is_active_session_for(&expected_email).await {
+                                        let _ = mega_client::logout_session().await;
+                                    }
                                 });
                             }
                             if app.new_job_account_id == Some(id) {
@@ -983,6 +1014,8 @@ impl MegaManagerApp {
             let err_state = modal_error.clone();
             let current_err = modal_error.read(cx).clone();
             let encrypted = *encrypt_state.read(cx);
+            let enc_row = enc_sw.clone();
+            let err_row = err_sw.clone();
 
             dialog
                 .title("Export Accounts & Configuration")
@@ -995,10 +1028,22 @@ impl MegaManagerApp {
                         .when_some(current_err, |el, msg| el.child(error_callout(msg)))
                         .child(
                             div()
+                                .id("exp-enc-row")
                                 .h_flex()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(12.0))
+                                .py(px(2.0))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    err_row.update(cx, |e, _| {
+                                        *e = None;
+                                    });
+                                    enc_row.update(cx, |v, cx| {
+                                        *v = !*v;
+                                        cx.notify();
+                                    });
+                                })
                                 .child(
                                     div()
                                         .flex_1()

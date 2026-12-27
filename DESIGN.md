@@ -36,13 +36,13 @@ Project design taste rules for **MEGA Pulse** (Rust + GPUI). Every rule traces d
   Why: GPUI's Taffy layout engine collapses bare `.truncate()` children inside `.v_flex()`/block containers down to `...`; an `.h_flex()` parent with `.flex_1().min_w_0()` gives the text track a definite bounded width, and a `Tooltip` keeps the full value inspectable.
   <!-- 2026-12-27: "also the megacmdsession only shows 3 dots instead of the label or name or email" -->
 
-- **Never use `gpui_component::switch::Switch::label(...)`; always pair an unlabeled `.flex_shrink_0()` `Switch` with a separate text `div()` in an `.h_flex()` row.**
-  Why: `gpui-component 0.5.1`'s built-in `Switch::label(...)` compresses the switch thumb track and overlaps the first letter of the label text.
-  <!-- 2026-12-27: screenshot of Export Accounts switch overlapping "Encrypt with..." -->
+- **Never use `gpui_component::switch::Switch::label(...)`; always pair an unlabeled `.flex_shrink_0()` `Switch` with a separate text `div()` in a clickable `.h_flex()` row (`on_mouse_down(MouseButton::Left, ...)`).**
+  Why: `gpui-component 0.5.1`'s built-in `Switch::label(...)` compresses the switch thumb track and overlaps the first letter of the label text, while making the full row clickable restores a WCAG 2.5.8 (`>= 24px`) target size (safe because `Switch` stops left-mouse propagation).
+  <!-- 2026-12-27: screenshot of Export Accounts switch overlapping "Encrypt with..." + v1.0.4 UI review -->
 
-- **Render toast notifications in a bottom-right overlay stack (`bottom: 18px; right: 20px`), never top-right.**
-  Why: top-right toasts cover primary page header actions (`Refresh All`, `Upload`, `Reload`); bottom-right toasts stay visible without obscuring top controls.
-  <!-- 2026-12-27: "can you move the toast notification to bottom right instead of upper right" -->
+- **Render toast notifications in a bottom-right overlay stack (`bottom: 18px; right: 20px`), never top-right, with `.occlude()` on every toast card, distinct semantic icons (`CircleCheck`/`Info`/`TriangleAlert`/`CircleX`), `.small()` dismiss buttons with tooltip, sticky errors, hover-pause on timed dismissal, and a 200ms cubic ease-out fade.**
+  Why: top-right toasts cover primary page header actions (`Refresh All`, `Upload`, `Reload`); bottom-right toasts with `.occlude()`, semantic icons, sticky errors, and hover-pause stay legible, accessible, and never click through onto underlying controls or modal scrims.
+  <!-- 2026-12-27: "can you move the toast notification to bottom right instead of upper right" + v1.0.4 UI review -->
 
 ## Interaction
 

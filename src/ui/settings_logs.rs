@@ -222,12 +222,27 @@ impl MegaManagerApp {
                             .text_color(Palette::ink_primary())
                             .child("System & Startup"),
                     )
-                    .child(
+                    .child({
+                        let startup_checked = settings.start_with_windows;
                         div()
+                            .id("set-startup-row")
                             .h_flex()
                             .items_center()
                             .justify_between()
                             .gap(px(12.0))
+                            .py(px(2.0))
+                            .when(!edits_locked, |el| {
+                                el.cursor_pointer().on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |app, _, window, cx| {
+                                        app.update_settings_start_with_windows(
+                                            !startup_checked,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -248,22 +263,39 @@ impl MegaManagerApp {
                                     ),
                             )
                             .child(
-                                Switch::new("set-startup-sw")
-                                    .checked(settings.start_with_windows)
-                                    .disabled(edits_locked)
-                                    .on_click(cx.listener(|app, checked, window, cx| {
-                                        app.update_settings_start_with_windows(
-                                            *checked, window, cx,
-                                        );
-                                    })),
-                            ),
-                    )
-                    .child(
+                                div().flex_shrink_0().child(
+                                    Switch::new("set-startup-sw")
+                                        .checked(startup_checked)
+                                        .disabled(edits_locked)
+                                        .on_click(cx.listener(|app, checked, window, cx| {
+                                            app.update_settings_start_with_windows(
+                                                *checked, window, cx,
+                                            );
+                                        })),
+                                ),
+                            )
+                    })
+                    .child({
+                        let close_tray_checked = settings.close_to_tray;
                         div()
+                            .id("set-close-tray-row")
                             .h_flex()
                             .items_center()
                             .justify_between()
                             .gap(px(12.0))
+                            .py(px(2.0))
+                            .when(!edits_locked, |el| {
+                                el.cursor_pointer().on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |app, _, window, cx| {
+                                        app.update_settings_close_to_tray(
+                                            !close_tray_checked,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -284,14 +316,18 @@ impl MegaManagerApp {
                                     ),
                             )
                             .child(
-                                Switch::new("set-close-tray-sw")
-                                    .checked(settings.close_to_tray)
-                                    .disabled(edits_locked)
-                                    .on_click(cx.listener(|app, checked, window, cx| {
-                                        app.update_settings_close_to_tray(*checked, window, cx);
-                                    })),
-                            ),
-                    )
+                                div().flex_shrink_0().child(
+                                    Switch::new("set-close-tray-sw")
+                                        .checked(close_tray_checked)
+                                        .disabled(edits_locked)
+                                        .on_click(cx.listener(|app, checked, window, cx| {
+                                            app.update_settings_close_to_tray(
+                                                *checked, window, cx,
+                                            );
+                                        })),
+                                ),
+                            )
+                    })
                     .child(
                         div()
                             .h_flex()
@@ -988,7 +1024,7 @@ impl MegaManagerApp {
                                         .icon(IconName::ArrowDown)
                                         .label(format!("Download v{}", avail.version))
                                         .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.start_update_download(avail.clone(), cx);
+                                            app.start_update_download(avail.clone(), true, cx);
                                         })),
                                 )
                             })
@@ -1046,9 +1082,11 @@ impl MegaManagerApp {
                                     .loading(is_checking)
                                     .disabled(
                                         is_checking
+                                            || self.update_restarting
                                             || matches!(
                                                 self.update_state,
                                                 UpdateUiState::Downloading { .. }
+                                                    | UpdateUiState::ReadyToRestart(_)
                                             ),
                                     )
                                     .label(if is_checking {
@@ -1091,8 +1129,11 @@ impl MegaManagerApp {
                 },
                 |el, progress| el.child(progress_bar(progress, Palette::accent(), 6.0)),
             )
-            // Serein-style update preference toggles
-            .child(
+            .child({
+                let edits_locked = self.state_load_error.is_some();
+                let check_auto = self.state.settings.check_updates_automatically;
+                let auto_dl = self.state.settings.auto_download_updates;
+                let auto_dl_disabled = edits_locked || !check_auto;
                 div()
                     .pt(px(10.0))
                     .border_t_1()
@@ -1101,10 +1142,24 @@ impl MegaManagerApp {
                     .gap(px(12.0))
                     .child(
                         div()
+                            .id("set-check-upd-row")
                             .h_flex()
                             .items_center()
                             .justify_between()
                             .gap(px(12.0))
+                            .py(px(2.0))
+                            .when(!edits_locked, |el| {
+                                el.cursor_pointer().on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |app, _, window, cx| {
+                                        app.update_settings_check_updates(
+                                            !check_auto,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -1115,7 +1170,7 @@ impl MegaManagerApp {
                                         div()
                                             .text_sm()
                                             .text_color(Palette::ink_primary())
-                                            .child("Check for updates automatically"),
+                                            .child("Check for Updates Automatically"),
                                     )
                                     .child(
                                         div()
@@ -1127,8 +1182,8 @@ impl MegaManagerApp {
                             .child(
                                 div().flex_shrink_0().child(
                                     Switch::new("set-check-upd-sw")
-                                        .checked(self.state.settings.check_updates_automatically)
-                                        .disabled(self.state_load_error.is_some())
+                                        .checked(check_auto)
+                                        .disabled(edits_locked)
                                         .on_click(cx.listener(|app, checked, window, cx| {
                                             app.update_settings_check_updates(
                                                 *checked, window, cx,
@@ -1139,10 +1194,25 @@ impl MegaManagerApp {
                     )
                     .child(
                         div()
+                            .id("set-auto-upd-row")
                             .h_flex()
                             .items_center()
                             .justify_between()
                             .gap(px(12.0))
+                            .py(px(2.0))
+                            .when(!auto_dl_disabled, |el| {
+                                el.cursor_pointer().on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |app, _, window, cx| {
+                                        app.update_settings_auto_download_updates(
+                                            !auto_dl,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                            })
+                            .when(auto_dl_disabled, |el| el.opacity(0.55))
                             .child(
                                 div()
                                     .flex_1()
@@ -1153,20 +1223,24 @@ impl MegaManagerApp {
                                         div()
                                             .text_sm()
                                             .text_color(Palette::ink_primary())
-                                            .child("Auto-update"),
+                                            .child("Auto-Update"),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(Palette::ink_muted())
-                                            .child("Download and SHA-256 verify updates in the background. Restart when you are ready."),
+                                            .child(if check_auto {
+                                                "Download and SHA-256 verify updates in the background. Restart when you are ready."
+                                            } else {
+                                                "Enable automatic update checks above to download updates in the background."
+                                            }),
                                     ),
                             )
                             .child(
                                 div().flex_shrink_0().child(
                                     Switch::new("set-auto-upd-sw")
-                                        .checked(self.state.settings.auto_download_updates)
-                                        .disabled(self.state_load_error.is_some())
+                                        .checked(auto_dl)
+                                        .disabled(auto_dl_disabled)
                                         .on_click(cx.listener(|app, checked, window, cx| {
                                             app.update_settings_auto_download_updates(
                                                 *checked, window, cx,
@@ -1174,8 +1248,8 @@ impl MegaManagerApp {
                                         })),
                                 ),
                             ),
-                    ),
-            )
+                    )
+            })
     }
 }
 

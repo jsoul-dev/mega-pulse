@@ -1,5 +1,5 @@
 use crate::mega_client::{
-    current_whoami, ensure_https_enabled, fetch_quota_active, run_account_heartbeat,
+    fetch_quota_on_active_session, is_active_session_for, run_account_heartbeat,
     run_account_heartbeat_on_active_session, run_quota_check, sanitize_untrusted_text,
     RefreshError, RefreshStep,
 };
@@ -100,33 +100,57 @@ pub fn load_account_credentials(
     Ok((password, auto_totp))
 }
 
-/// Runs a scheduled job action, optionally reusing an already-authenticated MEGAcmd session
-/// for `account` without logging out or disturbing WinFsp mounts.
-/// Returns `(result, session_preserved)`.
-pub async fn run_job_action_ex(
+/// Controls how a single-account operation interacts with an active MEGAcmd session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMode {
+    /// Always log in cleanly and log out after finishing (standard batch / headless behavior).
+    FreshLogin,
+    /// Must run strictly on the already-authenticated MEGAcmd session for `account.email`.
+    /// Never calls `logout` or `login_session`; fails closed if the session changed or logged out
+    /// so active WinFsp mounts are never unmounted without explicit confirmation.
+    ReuseActiveOnly,
+    /// Reuse the live session when it matches `account.email`; otherwise perform a fresh login.
+    /// Only safe when the caller has already verified there are no active WinFsp mounts.
+    ReuseActiveOrLogin,
+}
+
+/// Runs a scheduled job action according to `session_mode`.
+/// Returns `(result, session_cleared)` where `session_cleared` is `true` only when a
+/// MEGAcmd `logout`/`login_session` was actually attempted.
+pub async fn run_job_action(
     account: &AccountRecord,
     action: JobActionType,
     secrets: &dyn SecretStore,
     callbacks: &mut dyn RefreshCallbacks,
-    reuse_active: bool,
+    session_mode: SessionMode,
 ) -> (AccountRunResult, bool) {
     match action {
         JobActionType::TouchMaintenanceFile => {
-            refresh_single_account_ex(account, secrets, callbacks, reuse_active).await
+            refresh_single_account_with_mode(account, secrets, callbacks, session_mode).await
         }
         JobActionType::RefreshQuota | JobActionType::HealthCheck => {
             let started = Instant::now();
-            let can_reuse = reuse_active
-                && current_whoami()
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some_and(|e| e.eq_ignore_ascii_case(&account.email));
+            let active_matches = session_mode != SessionMode::FreshLogin
+                && is_active_session_for(&account.email).await;
+
+            if session_mode == SessionMode::ReuseActiveOnly && !active_matches {
+                return (
+                    AccountRunResult::outcome_only(
+                        account,
+                        RunOutcome::Failed,
+                        format!(
+                            "Active MEGAcmd session is no longer logged in as '{}'. Reconnect in Files or unmount drives before retrying.",
+                            account.email
+                        ),
+                        started,
+                    ),
+                    false,
+                );
+            }
 
             callbacks.on_step(account.id, RefreshStep::FetchingQuota);
-            let (quota_res, preserved) = if can_reuse {
-                let _ = ensure_https_enabled().await;
-                (fetch_quota_active().await, true)
+            let (quota_res, session_cleared) = if active_matches {
+                (fetch_quota_on_active_session().await, false)
             } else {
                 let (password, auto_totp) = match load_account_credentials(account, secrets) {
                     Ok(creds) => creds,
@@ -149,7 +173,7 @@ pub async fn run_job_action_ex(
                         auto_totp.as_deref().map(String::as_str),
                     )
                     .await,
-                    false,
+                    true,
                 )
             };
 
@@ -181,7 +205,7 @@ pub async fn run_job_action_ex(
                     started,
                 ),
             };
-            (res, preserved)
+            (res, session_cleared)
         }
     }
 }
@@ -191,36 +215,47 @@ pub async fn refresh_single_account(
     secrets: &dyn SecretStore,
     callbacks: &mut dyn RefreshCallbacks,
 ) -> AccountRunResult {
-    refresh_single_account_ex(account, secrets, callbacks, false)
+    refresh_single_account_with_mode(account, secrets, callbacks, SessionMode::FreshLogin)
         .await
         .0
 }
 
-/// Refreshes a single account's keepalive heartbeat, optionally reusing an already-authenticated
-/// MEGAcmd session for `account` without logging out or unmounting WinFsp drives.
-/// Returns `(result, session_preserved)`.
-pub async fn refresh_single_account_ex(
+/// Refreshes a single account's keepalive heartbeat according to `session_mode`.
+/// Returns `(result, session_cleared)` where `session_cleared` is `true` only when a
+/// MEGAcmd `logout`/`login_session` was actually attempted.
+pub async fn refresh_single_account_with_mode(
     account: &AccountRecord,
     secrets: &dyn SecretStore,
     callbacks: &mut dyn RefreshCallbacks,
-    reuse_active: bool,
+    session_mode: SessionMode,
 ) -> (AccountRunResult, bool) {
     let started = Instant::now();
     let folder = account.effective_folder();
 
-    let can_reuse = reuse_active
-        && current_whoami()
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|e| e.eq_ignore_ascii_case(&account.email));
+    let active_matches =
+        session_mode != SessionMode::FreshLogin && is_active_session_for(&account.email).await;
 
-    let (final_result, preserved) = if can_reuse {
+    if session_mode == SessionMode::ReuseActiveOnly && !active_matches {
+        return (
+            AccountRunResult::outcome_only(
+                account,
+                RunOutcome::Failed,
+                format!(
+                    "Active MEGAcmd session is no longer logged in as '{}'. Reconnect in Files or unmount drives before retrying.",
+                    account.email
+                ),
+                started,
+            ),
+            false,
+        );
+    }
+
+    let (final_result, session_cleared) = if active_matches {
         let res = run_account_heartbeat_on_active_session(folder, |step| {
             callbacks.on_step(account.id, step);
         })
         .await;
-        (res, true)
+        (res, false)
     } else {
         let (password, auto_totp) = match load_account_credentials(account, secrets) {
             Ok(creds) => creds,
@@ -259,7 +294,7 @@ pub async fn refresh_single_account_ex(
                                     "2FA code was empty; refresh skipped. Retry and enter a 6-digit code.",
                                     started,
                                 ),
-                                false,
+                                true,
                             );
                         }
                         run_account_heartbeat(
@@ -281,14 +316,14 @@ pub async fn refresh_single_account_ex(
                                 "2FA required; save a TOTP secret in Edit Account or enter a code in the desktop app.",
                                 started,
                             ),
-                            false,
+                            true,
                         );
                     }
                 }
             }
             Err(other) => Err(other),
         };
-        (res, false)
+        (res, true)
     };
 
     let outcome = match final_result {
@@ -319,7 +354,7 @@ pub async fn refresh_single_account_ex(
             AccountRunResult::outcome_only(account, RunOutcome::Failed, err.to_string(), started)
         }
     };
-    (outcome, preserved)
+    (outcome, session_cleared)
 }
 
 pub fn apply_run_result(state: &mut AppState, result: &AccountRunResult) {
@@ -445,14 +480,30 @@ pub async fn run_headless(only_due: bool, store: &StateStore, secrets: &dyn Secr
         return 0;
     }
 
-    // Refuse to silently log out MEGAcmd and unmount active WinFsp drives.
-    if let Ok(mounts) = crate::mega_client::list_fuse_mounts().await {
-        let active_count = mounts.iter().filter(|m| m.is_enabled).count();
-        if active_count > 0 {
-            eprintln!(
-                "error: {active_count} active WinFsp mount(s) detected. Unmount them before running --run-all so pending writes are not discarded."
-            );
-            return 1;
+    // Refuse to silently log out MEGAcmd and unmount active WinFsp drives (fail closed when logged in).
+    if crate::mega_client::current_whoami()
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        match crate::mega_client::list_fuse_mounts().await {
+            Ok(mounts) => {
+                let active_count = mounts.iter().filter(|m| m.is_enabled).count();
+                if active_count > 0 {
+                    eprintln!(
+                        "error: {active_count} active WinFsp mount(s) detected. Unmount them before running --run-all so pending writes are not discarded."
+                    );
+                    return 1;
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "error: could not verify active WinFsp mounts before --run-all ({}). Aborting to protect pending mount writes.",
+                    sanitize_untrusted_text(&err.to_string())
+                );
+                return 1;
+            }
         }
     }
 

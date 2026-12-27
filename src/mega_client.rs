@@ -370,6 +370,17 @@ impl CmdOutput {
             (false, false) => format!("{out} | {err}"),
         }
     }
+
+    fn combined_lines(&self) -> String {
+        let out = self.stdout.trim();
+        let err = self.stderr.trim();
+        match (out.is_empty(), err.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => out.to_string(),
+            (true, false) => err.to_string(),
+            (false, false) => format!("{out}\n{err}"),
+        }
+    }
 }
 
 async fn run_mega_cmd_with_timeout(
@@ -500,10 +511,8 @@ fn clean_megacmd_error_text(raw: &str) -> String {
         }
         // Strip leading `[2026-12-27_05-04-03.454702 cmd ERR ...]` wrapper if present.
         if let Some(idx) = trimmed.find("cmd ERR") {
-            let msg = trimmed[idx + "cmd ERR".len()..]
-                .trim()
-                .trim_end_matches(']')
-                .trim();
+            let after = trimmed[idx + "cmd ERR".len()..].trim();
+            let msg = after.strip_suffix(']').unwrap_or(after).trim();
             if !msg.is_empty() {
                 kept.push(msg.to_string());
                 continue;
@@ -535,7 +544,7 @@ fn classify_operation_error(context: &str, out: &CmdOutput) -> RefreshError {
     if lower.contains("too many") || lower.contains("rate limit") || out.exit_code == Some(4) {
         return RefreshError::RateLimited;
     }
-    let safe = clean_megacmd_error_text(&combined);
+    let safe = clean_megacmd_error_text(&out.combined_lines());
     if safe.is_empty() {
         RefreshError::Other(format!(
             "{context} (MEGAcmd exited with {:?}).",
@@ -704,6 +713,14 @@ pub fn parse_fuse_show_output(output: &str) -> Vec<FuseMountInfo> {
             continue;
         }
 
+        // Allow an optional header divider line immediately under the column header.
+        if mounts.is_empty()
+            && !trimmed.is_empty()
+            && trimmed.chars().all(|c| c == '-' || c == '=')
+        {
+            continue;
+        }
+
         // Blank line or footer text ends the mount table.
         if trimmed.is_empty()
             || trimmed.starts_with("---")
@@ -732,15 +749,24 @@ pub fn parse_fuse_show_output(output: &str) -> Vec<FuseMountInfo> {
             continue;
         }
 
-        let local_raw = strip_control_and_bidi(tokens[1]);
+        // Middle tokens hold LOCAL_PATH followed by REMOTE_PATH (which always starts with '/').
+        // Finding the first token starting with '/' preserves spaces in Windows local mount paths.
+        let middle = &tokens[1..tokens.len() - 2];
+        let remote_idx = middle
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(i, t)| t.starts_with('/').then_some(i))
+            .unwrap_or(1);
+
+        let local_raw = strip_control_and_bidi(&middle[..remote_idx].join(" "));
         let local_path = if local_raw.is_empty() {
             "Local WinFsp drive".to_string()
         } else {
             local_raw
         };
 
-        // Middle tokens (between LOCAL_PATH and PERSISTENT) form REMOTE_PATH (preserving spaces).
-        let remote_joined = tokens[2..tokens.len() - 2].join(" ");
+        let remote_joined = middle[remote_idx..].join(" ");
         let remote_path = if remote_joined.is_empty() {
             "/".to_string()
         } else {
@@ -1245,13 +1271,37 @@ pub async fn revoke_public_link(remote_path: &str) -> Result<(), RefreshError> {
     Ok(())
 }
 
+/// Returns `true` iff MEGAcmd is currently authenticated as `email` (case-insensitive).
+pub async fn is_active_session_for(email: &str) -> bool {
+    current_whoami()
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|e| e.eq_ignore_ascii_case(email.trim()))
+}
+
+/// Fetches storage quota on the already-authenticated MEGAcmd session with fail-closed HTTPS.
+pub async fn fetch_quota_on_active_session() -> Result<(u64, u64), RefreshError> {
+    let client_path = locate_mega_client()?;
+    enforce_https(&client_path).await?;
+    fetch_quota_with(&client_path).await
+}
+
 pub async fn list_fuse_mounts() -> Result<Vec<FuseMountInfo>, RefreshError> {
     let client_path = locate_mega_client()?;
     let out = run_mega_cmd(&client_path, &["fuse-show", "--disable-path-collapse"]).await?;
-    if !out.success {
-        return Ok(Vec::new());
+    if out.success {
+        return Ok(parse_fuse_show_output(&out.stdout));
     }
-    Ok(parse_fuse_show_output(&out.stdout))
+    // Older MEGAcmd builds may reject `--disable-path-collapse`; fall back once before failing closed.
+    let fallback = run_mega_cmd(&client_path, &["fuse-show"]).await?;
+    if fallback.success {
+        return Ok(parse_fuse_show_output(&fallback.stdout));
+    }
+    Err(classify_operation_error(
+        "Failed to query active WinFsp mounts",
+        &fallback,
+    ))
 }
 
 pub async fn add_fuse_mount(
@@ -1644,10 +1694,23 @@ Temporarily enabled mount \"Main\" on \"Z:\"
  -------------------------------------------------------------------------------
 |                   You are running out of available storage.                   |
  -------------------------------------------------------------------------------
-[2026-12-27_05-04-03.454702 cmd ERR Failed to add mount from \"\" to \"/\": A mount already exists with a specified name]
+[2026-12-27_05-04-03.454702 cmd ERR Failed to add mount from \"\" to \"/\": A mount already exists [code 1]]
 ";
         let cleaned = clean_megacmd_error_text(err_out);
         assert!(!cleaned.contains("running out of available storage"));
-        assert!(cleaned.contains("A mount already exists with a specified name"));
+        assert!(cleaned.contains("A mount already exists [code 1]"));
+
+        // Header divider + spaced local directory path + spaced remote path
+        let spaced = "\
+NAME LOCAL_PATH REMOTE_PATH PERSISTENT ENABLED
+----------------------------------------------
+Work C:\\My Mounts\\MEGA /Team Docs NO YES
+";
+        let spaced_mounts = parse_fuse_show_output(spaced);
+        assert_eq!(spaced_mounts.len(), 1);
+        assert_eq!(spaced_mounts[0].name, "Work");
+        assert_eq!(spaced_mounts[0].local_path, r"C:\My Mounts\MEGA");
+        assert_eq!(spaced_mounts[0].remote_path, "/Team Docs");
+        assert!(spaced_mounts[0].is_enabled);
     }
 }

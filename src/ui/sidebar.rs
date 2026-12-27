@@ -230,8 +230,12 @@ impl MegaManagerApp {
                             .h_flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(6.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(Palette::ink_muted())
@@ -273,7 +277,13 @@ impl MegaManagerApp {
                                 })
                                 .on_click(cx.listener(|app, _, window, cx| {
                                     if let Some(active_id) = app.active_session_account {
-                                        app.browser_account_id = Some(active_id);
+                                        if app.browser_account_id != Some(active_id) {
+                                            app.browser_account_id = Some(active_id);
+                                            app.browser_path = "/".to_string();
+                                            app.browser_entries.clear();
+                                            app.browser_loaded_for = None;
+                                            app.browser_error = None;
+                                        }
                                     }
                                     app.nav = NavSection::Files;
                                     app.ensure_active_session_loaded(window, cx);

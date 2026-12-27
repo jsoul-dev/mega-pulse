@@ -1,7 +1,7 @@
 use crate::mega_client::{self, RefreshError, RemoteEntry};
 use crate::runner::{
-    apply_run_result, load_account_credentials, refresh_single_account_ex, run_batch,
-    run_job_action_ex,
+    apply_run_result, load_account_credentials, refresh_single_account_with_mode, run_batch,
+    run_job_action, SessionMode,
 };
 use crate::secrets::SecretStore;
 use crate::startup;
@@ -65,7 +65,8 @@ pub async fn verify_active_session_matches(expected_email: &str) -> Result<(), R
 }
 
 /// Canonical scheduled-job execution shared by the 60s background ticker and manual `Run Now`.
-/// Preserves the active MEGAcmd session when `reuse_active` is true and the job targets the live session.
+/// Uses `session_mode` to reuse or fail-close when targeting an active MEGAcmd session.
+/// Returns `(ok, summary, session_cleared)`.
 pub async fn execute_scheduled_job(
     account: &AccountRecord,
     job: &ScheduledJob,
@@ -73,14 +74,15 @@ pub async fn execute_scheduled_job(
     secrets: &dyn SecretStore,
     tx: &tokio::sync::mpsc::UnboundedSender<UiEvent>,
     interactive_mfa: bool,
-    reuse_active: bool,
+    session_mode: SessionMode,
 ) -> (bool, String, bool) {
     let mut cb = EventCallbacks {
         tx: tx.clone(),
         interactive_mfa,
     };
-    let (res, preserved) = run_job_action_ex(account, job.action, secrets, &mut cb, reuse_active).await;
-    if !preserved {
+    let (res, session_cleared) =
+        run_job_action(account, job.action, secrets, &mut cb, session_mode).await;
+    if session_cleared {
         let _ = tx.send(UiEvent::ActiveSessionChanged(None));
     }
     let ok = res.outcome == RunOutcome::Success;
@@ -102,7 +104,7 @@ pub async fn execute_scheduled_job(
         Ok(())
     })
     .await;
-    (ok, summary, preserved)
+    (ok, summary, session_cleared)
 }
 
 impl MegaManagerApp {
@@ -174,35 +176,34 @@ impl MegaManagerApp {
 
                 if single_active_reuse {
                     let acc = &targets[0];
-                    let (result, preserved) =
-                        refresh_single_account_ex(acc, secrets.as_ref(), &mut callbacks, true)
-                            .await;
-                    let persisted = {
-                        let st = store.clone();
-                        let res_clone = result.clone();
-                        tokio::task::spawn_blocking(move || {
-                            st.update(|s| {
-                                apply_run_result(s, &res_clone);
-                                Ok(())
-                            })
-                        })
-                        .await
-                    };
+                    let (result, session_cleared) = refresh_single_account_with_mode(
+                        acc,
+                        secrets.as_ref(),
+                        &mut callbacks,
+                        SessionMode::ReuseActiveOnly,
+                    )
+                    .await;
                     let _ = tx.send(UiEvent::AccountRunFinished(result.account_id));
-                    if let Ok(Ok((fresh, ()))) = persisted {
-                        let _ = tx.send(UiEvent::StateUpdated(fresh));
-                    }
-                    let is_err = result.outcome != RunOutcome::Success;
-                    let message = if is_err {
+                    let res_clone = result.clone();
+                    let saved = spawn_store_update(&store, &tx, move |s| {
+                        apply_run_result(s, &res_clone);
+                        Ok(())
+                    })
+                    .await
+                    .is_some();
+                    let is_err = result.outcome != RunOutcome::Success || !saved;
+                    let message = if result.outcome != RunOutcome::Success {
                         result.message
-                    } else {
-                        "Account refreshed successfully — heartbeat uploaded & permanently deleted."
+                    } else if !saved {
+                        "Account refreshed on MEGA, but failed to persist updated timestamp to state.json."
                             .to_string()
+                    } else {
+                        "Account refreshed — heartbeat uploaded & permanently deleted.".to_string()
                     };
                     let _ = tx.send(UiEvent::BatchFinished {
                         message,
                         is_error: is_err,
-                        session_cleared: !preserved,
+                        session_cleared,
                     });
                     return;
                 }
@@ -271,18 +272,21 @@ impl MegaManagerApp {
             app.rt.spawn(async move {
                 let _guard = lock.lock().await;
 
-                // If this account is already the live MEGAcmd session, query `df` directly
-                // without logging out, re-logging in, or disturbing any active WinFsp mounts.
-                let reuse_live_session = is_active_session
-                    && mega_client::current_whoami()
-                        .await
-                        .ok()
-                        .flatten()
-                        .is_some_and(|e| e.eq_ignore_ascii_case(&account.email));
-
-                let (quota_res, session_cleared) = if reuse_live_session {
-                    let _ = mega_client::ensure_https_enabled().await;
-                    (mega_client::fetch_quota_active().await, false)
+                // When `is_active_session` is true, we skipped `guard_session_switch`: strictly
+                // reuse the verified live session (fail closed if whoami disagrees, never logout).
+                let (quota_res, session_cleared) = if is_active_session {
+                    if !mega_client::is_active_session_for(&account.email).await {
+                        let _ = tx.send(UiEvent::BatchFinished {
+                            message: format!(
+                                "Active MEGAcmd session is no longer logged in as '{}'. Reconnect in Files or unmount drives before retrying.",
+                                account.email
+                            ),
+                            is_error: true,
+                            session_cleared: false,
+                        });
+                        return;
+                    }
+                    (mega_client::fetch_quota_on_active_session().await, false)
                 } else {
                     let creds = match load_account_credentials(&account, secrets.as_ref()) {
                         Ok(c) => c,
@@ -394,7 +398,7 @@ impl MegaManagerApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.browser_loading {
+        if self.browser_loading || self.is_busy {
             return;
         }
         let Some(active_id) = self.active_session_account else {
@@ -442,10 +446,7 @@ impl MegaManagerApp {
 
             app.rt.spawn(async move {
                 let _guard = lock.lock().await;
-                let need_login = match mega_client::current_whoami().await {
-                    Ok(Some(active)) => !active.eq_ignore_ascii_case(&account.email),
-                    _ => true,
-                };
+                let need_login = !mega_client::is_active_session_for(&account.email).await;
                 if need_login {
                     let (pw, totp_code) = match load_account_credentials(&account, secrets.as_ref()) {
                         Ok(c) => c,
@@ -474,8 +475,12 @@ impl MegaManagerApp {
                         });
                         return;
                     }
-                } else {
-                    let _ = mega_client::ensure_https_enabled().await;
+                } else if let Err(err) = mega_client::ensure_https_enabled().await {
+                    let _ = tx.send(UiEvent::RemoteOpError {
+                        request_seq: Some(req_seq),
+                        message: err.to_string(),
+                    });
+                    return;
                 }
 
                 match mega_client::list_remote_dir(&target_path).await {
@@ -812,6 +817,11 @@ impl MegaManagerApp {
             return;
         };
         let is_active = self.active_session_account == Some(account.id);
+        let session_mode = if is_active {
+            SessionMode::ReuseActiveOnly
+        } else {
+            SessionMode::FreshLogin
+        };
         let do_run = move |app: &mut MegaManagerApp, _window: &mut Window, cx: &mut Context<MegaManagerApp>| {
             app.is_busy = true;
             let store = app.store.clone();
@@ -823,20 +833,20 @@ impl MegaManagerApp {
 
             app.rt.spawn(async move {
                 let _guard = lock.lock().await;
-                let (ok, summary, preserved) = execute_scheduled_job(
+                let (ok, summary, session_cleared) = execute_scheduled_job(
                     &account,
                     &job,
                     &store,
                     secrets.as_ref(),
                     &tx,
                     true,
-                    is_active,
+                    session_mode,
                 )
                 .await;
                 let _ = tx.send(UiEvent::BatchFinished {
                     message: summary,
                     is_error: !ok,
-                    session_cleared: !preserved,
+                    session_cleared,
                 });
             });
             cx.notify();
@@ -912,7 +922,15 @@ impl MegaManagerApp {
         }
     }
 
-    pub fn start_update_download(&mut self, avail: AvailableUpdate, cx: &mut Context<Self>) {
+    pub fn start_update_download(
+        &mut self,
+        avail: AvailableUpdate,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.update_state, UpdateUiState::Downloading { .. }) {
+            return;
+        }
         let ver = avail.version.clone();
         self.update_state = UpdateUiState::Downloading {
             version: ver.clone(),
@@ -930,7 +948,7 @@ impl MegaManagerApp {
             })
             .await
             .map_err(|e| e.to_string());
-            let _ = tx.send(UiEvent::UpdateStaged(res));
+            let _ = tx.send(UiEvent::UpdateStaged { manual, result: res });
         });
         cx.notify();
     }
@@ -973,9 +991,9 @@ impl MegaManagerApp {
             })
             .is_some()
         {
-            if enabled {
+            if enabled && self.state.settings.check_updates_automatically {
                 if let UpdateUiState::Available(avail) = self.update_state.clone() {
-                    self.start_update_download(avail, cx);
+                    self.start_update_download(avail, false, cx);
                 }
             }
             self.push_toast(
@@ -1020,10 +1038,7 @@ async fn ensure_logged_in_for(
     secrets: &dyn SecretStore,
     tx: &tokio::sync::mpsc::UnboundedSender<UiEvent>,
 ) -> Result<(), String> {
-    let need_login = match mega_client::current_whoami().await {
-        Ok(Some(active)) => !active.eq_ignore_ascii_case(&account.email),
-        _ => true,
-    };
+    let need_login = !mega_client::is_active_session_for(&account.email).await;
     if need_login {
         let (pw, totp_code) = load_account_credentials(account, secrets)?;
         if let Err(err) =
