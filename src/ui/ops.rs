@@ -211,18 +211,32 @@ impl MegaManagerApp {
         if self.is_busy || self.state_load_error.is_some() {
             return;
         }
-        self.guard_session_switch(
-            "Unmount & Test Quota",
-            move |app, _, cx| {
-                app.is_busy = true;
-                let store = app.store.clone();
-                let secrets = Arc::clone(&app.secrets);
-                let lock = Arc::clone(&app.mega_op_lock);
-                let tx = app.event_tx.clone();
-                let account = account.clone();
+        let is_active_session = self.active_session_account == Some(account.id);
 
-                app.rt.spawn(async move {
-                    let _guard = lock.lock().await;
+        let run_quota = move |app: &mut MegaManagerApp, _window: &mut Window, cx: &mut Context<MegaManagerApp>| {
+            app.is_busy = true;
+            let store = app.store.clone();
+            let secrets = Arc::clone(&app.secrets);
+            let lock = Arc::clone(&app.mega_op_lock);
+            let tx = app.event_tx.clone();
+            let account = account.clone();
+
+            app.rt.spawn(async move {
+                let _guard = lock.lock().await;
+
+                // If this account is already the live MEGAcmd session, query `df` directly
+                // without logging out, re-logging in, or disturbing any active WinFsp mounts.
+                let reuse_live_session = is_active_session
+                    && mega_client::current_whoami()
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(&account.email));
+
+                let (quota_res, session_cleared) = if reuse_live_session {
+                    let _ = mega_client::ensure_https_enabled().await;
+                    (mega_client::fetch_quota_active().await, false)
+                } else {
                     let creds = match load_account_credentials(&account, secrets.as_ref()) {
                         Ok(c) => c,
                         Err(msg) => {
@@ -234,49 +248,57 @@ impl MegaManagerApp {
                             return;
                         }
                     };
-                    match mega_client::run_quota_check(
-                        &account.email,
-                        &creds.0,
-                        creds.1.as_deref().map(String::as_str),
+                    (
+                        mega_client::run_quota_check(
+                            &account.email,
+                            &creds.0,
+                            creds.1.as_deref().map(String::as_str),
+                        )
+                        .await,
+                        true,
                     )
-                    .await
-                    {
-                        Ok((used, total)) => {
-                            let acc_id = account.id;
-                            let _ = spawn_store_update(&store, &tx, move |s| {
-                                if let Some(a) = s.find_account_mut(acc_id) {
-                                    a.quota_used_bytes = Some(used);
-                                    a.quota_total_bytes = Some(total);
-                                    a.last_error = None;
-                                }
-                                Ok(())
-                            })
-                            .await;
-                            let _ = tx.send(UiEvent::BatchFinished {
-                                message: format!(
-                                    "{}: {} / {}",
-                                    account.display_name(),
-                                    crate::state::format_bytes(used),
-                                    crate::state::format_bytes(total)
-                                ),
-                                is_error: false,
-                                session_cleared: true,
-                            });
-                        }
-                        Err(err) => {
-                            let _ = tx.send(UiEvent::BatchFinished {
-                                message: err.to_string(),
-                                is_error: true,
-                                session_cleared: true,
-                            });
-                        }
+                };
+
+                match quota_res {
+                    Ok((used, total)) => {
+                        let acc_id = account.id;
+                        let _ = spawn_store_update(&store, &tx, move |s| {
+                            if let Some(a) = s.find_account_mut(acc_id) {
+                                a.quota_used_bytes = Some(used);
+                                a.quota_total_bytes = Some(total);
+                                a.last_error = None;
+                            }
+                            Ok(())
+                        })
+                        .await;
+                        let _ = tx.send(UiEvent::BatchFinished {
+                            message: format!(
+                                "{}: {} / {}",
+                                account.display_name(),
+                                crate::state::format_bytes(used),
+                                crate::state::format_bytes(total)
+                            ),
+                            is_error: false,
+                            session_cleared,
+                        });
                     }
-                });
-                cx.notify();
-            },
-            window,
-            cx,
-        );
+                    Err(err) => {
+                        let _ = tx.send(UiEvent::BatchFinished {
+                            message: err.to_string(),
+                            is_error: true,
+                            session_cleared,
+                        });
+                    }
+                }
+            });
+            cx.notify();
+        };
+
+        if is_active_session {
+            run_quota(self, window, cx);
+        } else {
+            self.guard_session_switch("Unmount & Test Quota", run_quota, window, cx);
+        }
     }
 
     pub fn move_account_order(
