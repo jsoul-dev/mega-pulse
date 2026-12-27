@@ -4,6 +4,19 @@ All notable changes to **MEGA Pulse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.4] - 2026-12-27
+
+### Added
+- **Serein-Style Update Preferences**: Added persisted **Check for updates automatically** (startup + 6-hour periodic checks) and **Auto-update** (background download & SHA-256 staging ready for 1-click restart) toggles in `Settings → Software Updates`.
+- **Bottom-Right Toast Stack**: Replaced top-right stock notifications with a custom bottom-right auto-dismissing toast stack that never obscures top header buttons.
+- **WinFsp Drive Open Button**: Active mounted WinFsp drives in `Files & Mount` now display their assigned Windows drive letter (e.g. `Z:`) and include a 1-click **Open** button for File Explorer.
+
+### Fixed
+- **WinFsp Mount Parsing & UX**: Fixed `fuse-show` parsing so MEGAcmd cache/help footer lines never appear as phantom `Local`/`Use` mounts, stripped noisy Disclaimer walls and ASCII storage-warning boxes from mount/error toasts, simplified default mount names from `mega_Main` to `Main`, and disabled `Mount Current Folder` as `Folder Mounted` when already mounted.
+- **Active MEGAcmd Session Preservation**: Checking quota, running a single-account `Refresh Now`, or running a scheduled job on the currently logged-in account now reuses the live session directly without logging out or unmounting WinFsp drives; failed account switches and deleting the active account now cleanly sync/logout MEGAcmd.
+- **Files & Mount Auto-Load**: Opening `Files & Mount` (or clicking the sidebar `MEGAcmd Active Session` card) automatically loads the already-logged-in account's directory instead of showing an empty folder until manual reload.
+- **UI & Updater Polish**: Fixed `Switch::label` text overlap in Export Accounts, Edit Account, and Files Read-only toggles; renamed the sidebar footer to **MEGAcmd Active Session**; restricted updater `Start-Process` relaunch strictly to `.exe` targets.
+
 ## [1.0.3] - 2026-12-27
 
 ### Fixed
