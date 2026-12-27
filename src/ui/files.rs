@@ -272,12 +272,54 @@ impl MegaManagerApp {
                                                     .child("Read-only"),
                                             ),
                                     )
-                                    .child(
+                                    .child({
+                                        let desired_mount_name = selected_account
+                                            .map(|acc| {
+                                                let base: String = acc
+                                                    .display_name()
+                                                    .chars()
+                                                    .filter(|c| c.is_ascii_alphanumeric())
+                                                    .take(18)
+                                                    .collect();
+                                                let base = if base.is_empty() {
+                                                    "MEGA".to_string()
+                                                } else {
+                                                    base
+                                                };
+                                                if self.browser_path == "/" {
+                                                    base
+                                                } else {
+                                                    let sub: String = self
+                                                        .browser_path
+                                                        .rsplit('/')
+                                                        .next()
+                                                        .unwrap_or("")
+                                                        .chars()
+                                                        .filter(|c| c.is_ascii_alphanumeric())
+                                                        .take(14)
+                                                        .collect();
+                                                    if sub.is_empty() {
+                                                        base
+                                                    } else {
+                                                        format!("{base}_{sub}")
+                                                    }
+                                                }
+                                            })
+                                            .unwrap_or_else(|| "MEGA".to_string());
+                                        let already_mounted = self.fuse_mounts.iter().any(|m| {
+                                            m.is_enabled
+                                                && (m.remote_path == self.browser_path
+                                                    || m.name
+                                                        .eq_ignore_ascii_case(&desired_mount_name))
+                                        });
+                                        let mount_name_click = desired_mount_name.clone();
                                         Button::new("fuse-mount-btn")
                                             .small()
                                             .loading(self.fuse_busy)
                                             .label(if self.fuse_busy {
                                                 "Mounting…"
+                                            } else if already_mounted {
+                                                "Folder Mounted"
                                             } else {
                                                 "Mount Current Folder"
                                             })
@@ -285,7 +327,8 @@ impl MegaManagerApp {
                                                 !is_connected
                                                     || !self.winfsp_installed
                                                     || self.browser_loading
-                                                    || self.fuse_busy,
+                                                    || self.fuse_busy
+                                                    || already_mounted,
                                             )
                                             .on_click(cx.listener(move |app, _, _, cx| {
                                                 let Some(acc) = selected_account_id
@@ -293,17 +336,7 @@ impl MegaManagerApp {
                                                 else {
                                                     return;
                                                 };
-                                                let safe_slug: String = acc
-                                                    .display_name()
-                                                    .chars()
-                                                    .filter(|c| c.is_ascii_alphanumeric())
-                                                    .take(18)
-                                                    .collect();
-                                                let mount_name = if safe_slug.is_empty() {
-                                                    "mega_drive".to_string()
-                                                } else {
-                                                    format!("mega_{safe_slug}")
-                                                };
+                                                let mount_name = mount_name_click.clone();
                                                 let remote_path = app.browser_path.clone();
                                                 let ro = app.fuse_read_only;
                                                 let lock = Arc::clone(&app.mega_op_lock);
@@ -331,7 +364,7 @@ impl MegaManagerApp {
                                                     )
                                                     .await
                                                     {
-                                                        Ok(detail) => {
+                                                        Ok(drive) => {
                                                             let mounts =
                                                                 mega_client::list_fuse_mounts()
                                                                     .await
@@ -339,11 +372,16 @@ impl MegaManagerApp {
                                                             let _ = tx.send(
                                                                 UiEvent::FuseMountsUpdated(mounts),
                                                             );
-                                                            let _ = tx.send(UiEvent::ToastSuccess(
-                                                                format!(
-                                                                    "Mounted {remote_path} as '{mount_name}'. {detail}"
+                                                            let msg = match drive {
+                                                                Some(d) => format!(
+                                                                    "Mounted {remote_path} as '{mount_name}' on {d}"
                                                                 ),
-                                                            ));
+                                                                None => format!(
+                                                                    "Mounted {remote_path} as '{mount_name}'."
+                                                                ),
+                                                            };
+                                                            let _ =
+                                                                tx.send(UiEvent::ToastSuccess(msg));
                                                         }
                                                         Err(err) => {
                                                             let _ = tx.send(UiEvent::FuseOpFinished);
@@ -354,8 +392,8 @@ impl MegaManagerApp {
                                                     }
                                                 });
                                                 cx.notify();
-                                            })),
-                                    ),
+                                            }))
+                                    }),
                             ),
                     )
                     .when(!self.fuse_mounts.is_empty(), |el| {
@@ -428,23 +466,62 @@ impl MegaManagerApp {
                                                     )
                                                 }),
                                         )
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "unmount-{m_name}"
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .text_color(Palette::danger_ink())
-                                            .label("Unmount")
-                                            .disabled(self.fuse_busy)
-                                            .on_click(cx.listener(move |app, _, window, cx| {
-                                                app.open_unmount_dialog(
-                                                    m_for_unmount.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                        )
+                                        .child({
+                                            let drive_open_target = if m.is_enabled
+                                                && m.local_path.len() == 2
+                                                && m.local_path.as_bytes()[0].is_ascii_alphabetic()
+                                                && m.local_path.as_bytes()[1] == b':'
+                                            {
+                                                Some(format!("{}\\", m.local_path))
+                                            } else {
+                                                None
+                                            };
+                                            div()
+                                                .flex_shrink_0()
+                                                .h_flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .when_some(drive_open_target, |el, drive_path| {
+                                                    el.child(
+                                                        Button::new(SharedString::from(format!(
+                                                            "open-mount-{m_name}"
+                                                        )))
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .icon(IconName::FolderOpen)
+                                                        .label("Open")
+                                                        .on_click(move |_, _, _| {
+                                                            #[cfg(windows)]
+                                                            {
+                                                                let _ = std::process::Command::new(
+                                                                    "explorer.exe",
+                                                                )
+                                                                .arg(&drive_path)
+                                                                .spawn();
+                                                            }
+                                                        }),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new(SharedString::from(format!(
+                                                        "unmount-{m_name}"
+                                                    )))
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .text_color(Palette::danger_ink())
+                                                    .label("Unmount")
+                                                    .disabled(self.fuse_busy)
+                                                    .on_click(cx.listener(
+                                                        move |app, _, window, cx| {
+                                                            app.open_unmount_dialog(
+                                                                m_for_unmount.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                                )
+                                        })
                                 })),
                         )
                     }),

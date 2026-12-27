@@ -482,6 +482,45 @@ fn classify_login_error(combined_output: &str, exit_code: Option<i32>) -> Refres
     }
 }
 
+/// Removes MEGAcmd's boxed ASCII quota-warning banners (`---...---` and `| ... |`)
+/// and extracts clean error lines (stripping `[timestamp cmd ERR ...]` noise) so
+/// UI toasts stay concise and readable.
+fn clean_megacmd_error_text(raw: &str) -> String {
+    let mut kept = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Skip ASCII box borders (`--------`) and boxed banner rows (`| ... |`).
+        if trimmed.chars().all(|c| c == '-' || c == '=')
+            || (trimmed.starts_with('|') && trimmed.ends_with('|'))
+        {
+            continue;
+        }
+        // Strip leading `[2026-12-27_05-04-03.454702 cmd ERR ...]` wrapper if present.
+        if let Some(idx) = trimmed.find("cmd ERR") {
+            let msg = trimmed[idx + "cmd ERR".len()..]
+                .trim()
+                .trim_end_matches(']')
+                .trim();
+            if !msg.is_empty() {
+                kept.push(msg.to_string());
+                continue;
+            }
+        }
+        kept.push(trimmed.to_string());
+    }
+    let joined = kept.join(" ");
+    let safe = sanitize_untrusted_text(&joined);
+    if safe.chars().count() > 220 {
+        let truncated: String = safe.chars().take(219).collect();
+        format!("{truncated}…")
+    } else {
+        safe
+    }
+}
+
 fn classify_operation_error(context: &str, out: &CmdOutput) -> RefreshError {
     let combined = out.combined();
     let lower = combined.to_ascii_lowercase();
@@ -496,16 +535,14 @@ fn classify_operation_error(context: &str, out: &CmdOutput) -> RefreshError {
     if lower.contains("too many") || lower.contains("rate limit") || out.exit_code == Some(4) {
         return RefreshError::RateLimited;
     }
-    let safe = sanitize_untrusted_text(&combined);
+    let safe = clean_megacmd_error_text(&combined);
     if safe.is_empty() {
         RefreshError::Other(format!(
-            "{context} (MEGAcmd exited with {:?}). Check your network connection and retry.",
+            "{context} (MEGAcmd exited with {:?}).",
             out.exit_code
         ))
     } else {
-        RefreshError::Other(format!(
-            "{context}: {safe}. Check your network connection and retry."
-        ))
+        RefreshError::Other(format!("{context}: {safe}"))
     }
 }
 
@@ -640,43 +677,78 @@ pub fn parse_ls_long_output(output: &str, parent_dir: &str) -> Vec<RemoteEntry> 
     entries
 }
 
+/// Parses `MEGAclient.exe fuse-show [--disable-path-collapse]` table output:
+/// ```text
+/// NAME LOCAL_PATH REMOTE_PATH PERSISTENT ENABLED
+/// Main Z:         /           NO         YES
+///
+/// Local cache: 206.00 B used in total. See "mega-help --streaming".
+/// Use "mega-fuse-show <NAME|LOCAL_PATH>" to get further details on a specific mount.
+/// ```
+/// Strictly reads rows between the `NAME LOCAL_PATH REMOTE_PATH ...` header and the
+/// first blank/footer line so disclaimer, cache, and help text never appear as phantom mounts.
 pub fn parse_fuse_show_output(output: &str) -> Vec<FuseMountInfo> {
     let mut mounts = Vec::new();
+    let mut in_table = false;
+
     for line in output.lines() {
         let trimmed = line.trim();
+        if !in_table {
+            let upper = trimmed.to_ascii_uppercase();
+            if upper.starts_with("NAME")
+                && upper.contains("LOCAL_PATH")
+                && upper.contains("REMOTE_PATH")
+            {
+                in_table = true;
+            }
+            continue;
+        }
+
+        // Blank line or footer text ends the mount table.
         if trimmed.is_empty()
-            || trimmed.eq_ignore_ascii_case("there are no mounts")
-            || trimmed.starts_with("NAME")
             || trimmed.starts_with("---")
+            || trimmed.starts_with('|')
+            || trimmed.starts_with("Local cache:")
+            || trimmed.starts_with("Use ")
+            || trimmed.eq_ignore_ascii_case("there are no mounts")
+        {
+            break;
+        }
+
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if tokens.len() < 5 {
+            continue;
+        }
+        let Ok(name) = validate_mount_name(tokens[0]) else {
+            continue;
+        };
+
+        let enabled_tok = tokens[tokens.len() - 1];
+        let persistent_tok = tokens[tokens.len() - 2];
+        if !(enabled_tok.eq_ignore_ascii_case("YES") || enabled_tok.eq_ignore_ascii_case("NO"))
+            || !(persistent_tok.eq_ignore_ascii_case("YES")
+                || persistent_tok.eq_ignore_ascii_case("NO"))
         {
             continue;
         }
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        let Some(first) = tokens.first() else {
-            continue;
-        };
-        let Ok(name) = validate_mount_name(first) else {
-            continue;
+
+        let local_raw = strip_control_and_bidi(tokens[1]);
+        let local_path = if local_raw.is_empty() {
+            "Local WinFsp drive".to_string()
+        } else {
+            local_raw
         };
 
-        let mut local_path = String::new();
-        let mut remote_path = String::new();
-        for tok in tokens.iter().skip(1) {
-            if local_path.is_empty() && (tok.contains(":\\") || tok.starts_with('\\')) {
-                local_path = strip_control_and_bidi(tok);
-            } else if remote_path.is_empty() && tok.starts_with('/') {
-                remote_path = strip_control_and_bidi(tok);
-            }
-        }
-        if remote_path.is_empty() {
-            remote_path = "/".to_string();
-        }
-        if local_path.is_empty() {
-            local_path = "Local WinFsp drive".to_string();
-        }
+        // Middle tokens (between LOCAL_PATH and PERSISTENT) form REMOTE_PATH (preserving spaces).
+        let remote_joined = tokens[2..tokens.len() - 2].join(" ");
+        let remote_path = if remote_joined.is_empty() {
+            "/".to_string()
+        } else {
+            strip_control_and_bidi(&remote_joined)
+        };
 
+        let is_enabled = enabled_tok.eq_ignore_ascii_case("YES");
         let lower = trimmed.to_ascii_lowercase();
-        let is_enabled = !lower.contains("disabled");
         let is_read_only = lower.contains("read-only")
             || lower.contains("readonly")
             || tokens.iter().any(|t| t.eq_ignore_ascii_case("ro"));
@@ -690,6 +762,25 @@ pub fn parse_fuse_show_output(output: &str) -> Vec<FuseMountInfo> {
         });
     }
     mounts
+}
+
+/// Extracts the mounted drive letter or local path from `fuse-add` output
+/// (e.g. `Temporarily enabled mount "Main" on "Z:"` -> `Some("Z:")`), ignoring the
+/// multi-paragraph Disclaimer banner.
+fn extract_mount_drive_from_output(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(pos) = trimmed.rfind(" on \"") {
+            let rest = &trimmed[pos + 5..];
+            if let Some(end) = rest.find('"') {
+                let drive = strip_control_and_bidi(&rest[..end]);
+                if !drive.is_empty() {
+                    return Some(drive);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn extract_mega_url(stdout: &str) -> Option<String> {
@@ -1156,7 +1247,7 @@ pub async fn revoke_public_link(remote_path: &str) -> Result<(), RefreshError> {
 
 pub async fn list_fuse_mounts() -> Result<Vec<FuseMountInfo>, RefreshError> {
     let client_path = locate_mega_client()?;
-    let out = run_mega_cmd(&client_path, &["fuse-show"]).await?;
+    let out = run_mega_cmd(&client_path, &["fuse-show", "--disable-path-collapse"]).await?;
     if !out.success {
         return Ok(Vec::new());
     }
@@ -1167,7 +1258,7 @@ pub async fn add_fuse_mount(
     mount_name: &str,
     remote_path: &str,
     read_only: bool,
-) -> Result<String, RefreshError> {
+) -> Result<Option<String>, RefreshError> {
     if !is_winfsp_installed() {
         return Err(RefreshError::Other(
             "WinFsp is not installed. Re-run the MEGAcmd installer with WinFsp enabled to mount MEGA drives locally."
@@ -1199,7 +1290,7 @@ pub async fn add_fuse_mount(
             &out,
         ));
     }
-    Ok(sanitize_untrusted_text(&out.combined()))
+    Ok(extract_mount_drive_from_output(&out.stdout))
 }
 
 pub async fn remove_fuse_mount(mount_name: &str) -> Result<(), RefreshError> {
@@ -1492,5 +1583,45 @@ d---    -            - 2026-12-26T20:59:49 ..
         assert!(!sanitized.contains('\x1b'));
         assert!(!sanitized.contains('\n'));
         assert!(!sanitized.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn parses_real_megacmd_fuse_show_and_ignores_footer_lines() {
+        let sample = "\
+ -------------------------------------------------------------------------------
+|                   You are running out of available storage.                   |
+ -------------------------------------------------------------------------------
+NAME LOCAL_PATH REMOTE_PATH PERSISTENT ENABLED
+Main Z:         /           NO         YES
+
+Local cache: 206.00 B used in total. See \"mega-help --streaming\".
+Use \"mega-fuse-show <NAME|LOCAL_PATH>\" to get further details on a specific mount.
+";
+        let mounts = parse_fuse_show_output(sample);
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].name, "Main");
+        assert_eq!(mounts[0].local_path, "Z:");
+        assert_eq!(mounts[0].remote_path, "/");
+        assert!(mounts[0].is_enabled);
+
+        let add_out = "\
+Added a new mount to \"/\"
+---------------- Disclaimer: long warning text ----------------
+Temporarily enabled mount \"Main\" on \"Z:\"
+";
+        assert_eq!(
+            extract_mount_drive_from_output(add_out).as_deref(),
+            Some("Z:")
+        );
+
+        let err_out = "\
+ -------------------------------------------------------------------------------
+|                   You are running out of available storage.                   |
+ -------------------------------------------------------------------------------
+[2026-12-27_05-04-03.454702 cmd ERR Failed to add mount from \"\" to \"/\": A mount already exists with a specified name]
+";
+        let cleaned = clean_megacmd_error_text(err_out);
+        assert!(!cleaned.contains("running out of available storage"));
+        assert!(cleaned.contains("A mount already exists with a specified name"));
     }
 }
