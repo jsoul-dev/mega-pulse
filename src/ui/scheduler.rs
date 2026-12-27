@@ -1,16 +1,15 @@
 use crate::state::{format_relative_age, JobActionType, ScheduledJob};
 use crate::task_scheduler::{self, TaskCadence};
 use crate::ui::theme::{card, status_pill, Palette, MONO_FONT};
-use crate::ui::{MegaManagerApp, UiEvent};
+use crate::ui::{MegaManagerApp, ToastKind, UiEvent};
 use chrono::{Local, Utc};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::spinner::Spinner;
 use gpui_component::switch::Switch;
-use gpui_component::{Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _};
+use gpui_component::{Disableable as _, IconName, Sizable as _, StyledExt as _};
 
 impl MegaManagerApp {
     pub fn render_scheduler(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -222,14 +221,13 @@ impl MegaManagerApp {
                                     .ghost()
                                     .icon(IconName::Copy)
                                     .label("Copy CMD Command")
-                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                    .on_click(cx.listener(move |app, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             schtasks_copy.clone(),
                                         ));
-                                        window.push_notification(
-                                            Notification::success(
-                                                "Copied Command Prompt schtasks command to clipboard.",
-                                            ),
+                                        app.push_toast(
+                                            ToastKind::Success,
+                                            "Copied Command Prompt schtasks command to clipboard.",
                                             cx,
                                         );
                                     })),
@@ -419,8 +417,9 @@ impl MegaManagerApp {
                                             })
                                             .is_some()
                                         {
-                                            window.push_notification(
-                                                Notification::success("Scheduled job added."),
+                                            app.push_toast(
+                                                ToastKind::Success,
+                                                "Scheduled job added.",
                                                 cx,
                                             );
                                         }
@@ -539,7 +538,7 @@ impl MegaManagerApp {
                                     .ghost()
                                     .small()
                                     .label("Dry Run")
-                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                    .on_click(cx.listener(move |app, _, _, cx| {
                                         let acc = app.state.find_account(job_dry.account_id);
                                         let target = acc
                                             .map(|a| {
@@ -550,11 +549,12 @@ impl MegaManagerApp {
                                                 )
                                             })
                                             .unwrap_or_else(|| "missing account".to_string());
-                                        window.push_notification(
-                                            Notification::info(format!(
+                                        app.push_toast(
+                                            ToastKind::Info,
+                                            format!(
                                                 "Dry run: would execute '{}' on {target} via MEGAcmd.",
                                                 job_dry.action.label()
-                                            )),
+                                            ),
                                             cx,
                                         );
                                     })),

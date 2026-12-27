@@ -3,13 +3,12 @@ use crate::mega_client::{self, FuseMountInfo, RemoteEntry};
 use crate::state::{is_valid_email, AccountRecord, ScheduledJob};
 use crate::totp;
 use crate::ui::theme::{error_callout, field_row, Palette};
-use crate::ui::{MegaManagerApp, UiEvent};
+use crate::ui::{MegaManagerApp, ToastKind, UiEvent};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::button::ButtonVariant;
 use gpui_component::dialog::DialogButtonProps;
 use gpui_component::input::{Input, InputState};
-use gpui_component::notification::Notification;
 use gpui_component::switch::Switch;
 use gpui_component::{StyledExt as _, WindowExt as _};
 use std::sync::{Arc, Mutex};
@@ -86,8 +85,9 @@ impl MegaManagerApp {
         cx: &mut Context<Self>,
     ) {
         if self.state_load_error.is_some() {
-            window.push_notification(
-                Notification::error("Edits are paused because state.json could not be loaded."),
+            self.push_toast(
+                ToastKind::Error,
+                "Edits are paused because state.json could not be loaded.",
                 cx,
             );
             return;
@@ -341,7 +341,7 @@ impl MegaManagerApp {
         clear_totp: bool,
         folder: String,
         warn_days: u32,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if self.state_load_error.is_some() {
@@ -405,7 +405,7 @@ impl MegaManagerApp {
                 match update_res {
                     Ok((fresh, ())) => {
                         self.state = fresh;
-                        window.push_notification(Notification::success("Account updated."), cx);
+                        self.push_toast(ToastKind::Success, "Account updated.", cx);
                         cx.notify();
                         Ok(())
                     }
@@ -456,8 +456,9 @@ impl MegaManagerApp {
                         if self.new_job_account_id.is_none() {
                             self.new_job_account_id = Some(id);
                         }
-                        window.push_notification(
-                            Notification::success("Account saved in Windows Credential Manager."),
+                        self.push_toast(
+                            ToastKind::Success,
+                            "Account saved in Windows Credential Manager.",
                             cx,
                         );
                         cx.notify();
@@ -529,15 +530,17 @@ impl MegaManagerApp {
                                 app.new_job_account_id = app.state.accounts.first().map(|a| a.id);
                             }
                             if let Some(err) = vault_err {
-                                window.push_notification(
-                                    Notification::warning(format!(
+                                app.push_toast(
+                                    ToastKind::Warning,
+                                    format!(
                                         "Account removed from list, but Windows Credential Manager cleanup returned: {err}"
-                                    )),
+                                    ),
                                     cx,
                                 );
                             } else {
-                                window.push_notification(
-                                    Notification::info("Account and saved credentials removed."),
+                                app.push_toast(
+                                    ToastKind::Info,
+                                    "Account and saved credentials removed.",
                                     cx,
                                 );
                             }
@@ -934,10 +937,7 @@ impl MegaManagerApp {
                             })
                             .is_some()
                         {
-                            window.push_notification(
-                                Notification::info("Deleted scheduled job."),
-                                cx,
-                            );
+                            app.push_toast(ToastKind::Info, "Deleted scheduled job.", cx);
                         }
                     });
                     true

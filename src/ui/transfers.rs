@@ -1,13 +1,12 @@
 use crate::state::{format_bytes, TransferDirection, TransferStatus};
 use crate::ui::theme::{card, error_callout, transfer_pill, Palette, MONO_FONT};
-use crate::ui::MegaManagerApp;
+use crate::ui::{MegaManagerApp, ToastKind};
 use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
 use gpui_component::spinner::Spinner;
-use gpui_component::{Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _};
+use gpui_component::{Disableable as _, Icon, IconName, Sizable as _, StyledExt as _};
 
 impl MegaManagerApp {
     pub fn render_transfers(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -88,10 +87,9 @@ impl MegaManagerApp {
                                         if let Some(cleared) = app.update_state(window, cx, |s| {
                                             Ok(s.clear_completed_transfers())
                                         }) {
-                                            window.push_notification(
-                                                Notification::info(format!(
-                                                    "Cleared {cleared} completed transfer(s)."
-                                                )),
+                                            app.push_toast(
+                                                ToastKind::Info,
+                                                format!("Cleared {cleared} completed transfer(s)."),
                                                 cx,
                                             );
                                         }

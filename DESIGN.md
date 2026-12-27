@@ -40,6 +40,10 @@ Project design taste rules for **MEGA Pulse** (Rust + GPUI). Every rule traces d
   Why: `gpui-component 0.5.1`'s built-in `Switch::label(...)` compresses the switch thumb track and overlaps the first letter of the label text.
   <!-- 2026-12-27: screenshot of Export Accounts switch overlapping "Encrypt with..." -->
 
+- **Render toast notifications in a bottom-right overlay stack (`bottom: 18px; right: 20px`), never top-right.**
+  Why: top-right toasts cover primary page header actions (`Refresh All`, `Upload`, `Reload`); bottom-right toasts stay visible without obscuring top controls.
+  <!-- 2026-12-27: "can you move the toast notification to bottom right instead of upper right" -->
+
 ## Interaction
 
 - **Never open a Windows console window on desktop GUI launch.**

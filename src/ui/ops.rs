@@ -6,11 +6,10 @@ use crate::state::{
     AccountRecord, AppState, AutoSelectPolicy, CollisionStrategy, RunOutcome, ScheduledJob,
     StateStore, TransferDirection, TransferRecord, TransferStatus,
 };
-use crate::ui::{EventCallbacks, MegaManagerApp, NavSection, UiEvent};
+use crate::ui::{EventCallbacks, MegaManagerApp, NavSection, ToastKind, UiEvent, UpdateUiState};
+use crate::updater::{self, AvailableUpdate};
 use chrono::{Duration, Utc};
 use gpui::*;
-use gpui_component::notification::Notification;
-use gpui_component::WindowExt as _;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -105,7 +104,7 @@ impl MegaManagerApp {
     /// Blocks all writes when `state_load_error.is_some()` and surfaces persistence errors.
     pub fn update_state<F, R>(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
         mutate: F,
     ) -> Option<R>
@@ -113,8 +112,9 @@ impl MegaManagerApp {
         F: FnOnce(&mut AppState) -> anyhow::Result<R>,
     {
         if self.state_load_error.is_some() {
-            window.push_notification(
-                Notification::error("Edits are paused because state.json could not be loaded."),
+            self.push_toast(
+                ToastKind::Error,
+                "Edits are paused because state.json could not be loaded.",
                 cx,
             );
             return None;
@@ -126,10 +126,7 @@ impl MegaManagerApp {
                 Some(result)
             }
             Err(err) => {
-                window.push_notification(
-                    Notification::error(format!("Failed to save state: {err}")),
-                    cx,
-                );
+                self.push_toast(ToastKind::Error, format!("Failed to save state: {err}"), cx);
                 None
             }
         }
@@ -504,8 +501,9 @@ impl MegaManagerApp {
         cx: &mut Context<Self>,
     ) {
         if self.state_load_error.is_some() {
-            window.push_notification(
-                Notification::error("Edits are paused because state.json could not be loaded."),
+            self.push_toast(
+                ToastKind::Error,
+                "Edits are paused because state.json could not be loaded.",
                 cx,
             );
             return;
@@ -594,12 +592,13 @@ impl MegaManagerApp {
         &mut self,
         account_id: Uuid,
         entry: RemoteEntry,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.state_load_error.is_some() {
-            window.push_notification(
-                Notification::error("Edits are paused because state.json could not be loaded."),
+            self.push_toast(
+                ToastKind::Error,
+                "Edits are paused because state.json could not be loaded.",
                 cx,
             );
             return;
@@ -642,8 +641,9 @@ impl MegaManagerApp {
         cx: &mut Context<Self>,
     ) {
         if self.state_load_error.is_some() {
-            window.push_notification(
-                Notification::error("Edits are paused because state.json could not be loaded."),
+            self.push_toast(
+                ToastKind::Error,
+                "Edits are paused because state.json could not be loaded.",
                 cx,
             );
             return;
@@ -735,10 +735,7 @@ impl MegaManagerApp {
             return;
         }
         let Some(account) = self.state.find_account(job.account_id).cloned() else {
-            window.push_notification(
-                Notification::error("Account for this job no longer exists."),
-                cx,
-            );
+            self.push_toast(ToastKind::Error, "Account for this job no longer exists.", cx);
             return;
         };
         self.guard_session_switch(
@@ -777,14 +774,15 @@ impl MegaManagerApp {
         cx: &mut Context<Self>,
     ) {
         if self.state_load_error.is_some() {
-            window.push_notification(
-                Notification::error("Edits are paused because state.json could not be loaded."),
+            self.push_toast(
+                ToastKind::Error,
+                "Edits are paused because state.json could not be loaded.",
                 cx,
             );
             return;
         }
         if let Err(err) = startup::set_start_with_windows(enabled) {
-            window.push_notification(Notification::error(err.to_string()), cx);
+            self.push_toast(ToastKind::Error, err.to_string(), cx);
             return;
         }
         if self
@@ -794,12 +792,13 @@ impl MegaManagerApp {
             })
             .is_some()
         {
-            window.push_notification(
-                Notification::success(if enabled {
+            self.push_toast(
+                ToastKind::Success,
+                if enabled {
                     "MEGA Pulse will start with Windows."
                 } else {
                     "Removed MEGA Pulse from Windows startup."
-                }),
+                },
                 cx,
             );
         }
@@ -819,12 +818,91 @@ impl MegaManagerApp {
             .is_some()
         {
             self.tray.set_enabled(enabled);
-            window.push_notification(
-                Notification::success(if enabled {
+            self.push_toast(
+                ToastKind::Success,
+                if enabled {
                     "Close to System Tray enabled — tray icon is now active."
                 } else {
                     "Close to System Tray disabled — tray icon removed."
-                }),
+                },
+                cx,
+            );
+        }
+    }
+
+    pub fn start_update_download(&mut self, avail: AvailableUpdate, cx: &mut Context<Self>) {
+        let ver = avail.version.clone();
+        self.update_state = UpdateUiState::Downloading {
+            version: ver.clone(),
+            progress: 0.0,
+        };
+        let tx = self.event_tx.clone();
+        self.rt.spawn(async move {
+            let tx_prog = tx.clone();
+            let ver_prog = ver.clone();
+            let res = updater::download_and_stage_update(&avail, move |p| {
+                let _ = tx_prog.send(UiEvent::UpdateDownloadProgress {
+                    version: ver_prog.clone(),
+                    progress: p,
+                });
+            })
+            .await
+            .map_err(|e| e.to_string());
+            let _ = tx.send(UiEvent::UpdateStaged(res));
+        });
+        cx.notify();
+    }
+
+    pub fn update_settings_check_updates(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .update_state(window, cx, |s| {
+                s.settings.check_updates_automatically = enabled;
+                Ok(())
+            })
+            .is_some()
+        {
+            self.push_toast(
+                ToastKind::Info,
+                if enabled {
+                    "Automatic update checks enabled."
+                } else {
+                    "Automatic update checks disabled (you can still check manually)."
+                },
+                cx,
+            );
+        }
+    }
+
+    pub fn update_settings_auto_download_updates(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .update_state(window, cx, |s| {
+                s.settings.auto_download_updates = enabled;
+                Ok(())
+            })
+            .is_some()
+        {
+            if enabled {
+                if let UpdateUiState::Available(avail) = self.update_state.clone() {
+                    self.start_update_download(avail, cx);
+                }
+            }
+            self.push_toast(
+                ToastKind::Info,
+                if enabled {
+                    "Auto-update enabled — verified updates will download in the background."
+                } else {
+                    "Auto-update disabled — updates will wait for your Download click."
+                },
                 cx,
             );
         }

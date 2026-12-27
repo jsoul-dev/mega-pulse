@@ -378,6 +378,10 @@ pub struct AppSettings {
     pub start_with_windows: bool,
     #[serde(default)]
     pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub check_updates_automatically: bool,
+    #[serde(default = "default_true")]
+    pub auto_download_updates: bool,
     #[serde(default)]
     pub auto_account_policy: AutoSelectPolicy,
 }
@@ -390,6 +394,8 @@ impl Default for AppSettings {
             collision_strategy: CollisionStrategy::Rename,
             start_with_windows: false,
             close_to_tray: false,
+            check_updates_automatically: true,
+            auto_download_updates: true,
             auto_account_policy: AutoSelectPolicy::MostFreeSpace,
         }
     }

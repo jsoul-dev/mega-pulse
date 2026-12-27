@@ -235,7 +235,7 @@ impl MegaManagerApp {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(Palette::ink_muted())
-                                    .child("MEGAcmd Session"),
+                                    .child("MEGAcmd Active Session"),
                             )
                             .child(
                                 div()

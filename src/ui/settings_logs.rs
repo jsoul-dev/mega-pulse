@@ -4,7 +4,7 @@ use crate::ui::ops::spawn_store_update;
 use crate::ui::theme::{
     card, error_callout, outcome_pill, progress_bar, status_pill, Palette, MONO_FONT,
 };
-use crate::ui::{LogFilter, MegaManagerApp, UiEvent, UpdateUiState};
+use crate::ui::{LogFilter, MegaManagerApp, ToastKind, UiEvent, UpdateUiState};
 use crate::updater;
 use std::sync::Arc;
 use chrono::Local;
@@ -12,11 +12,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
-use gpui_component::notification::Notification;
 use gpui_component::spinner::Spinner;
 use gpui_component::switch::Switch;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _};
+use gpui_component::{Disableable as _, IconName, Sizable as _, StyledExt as _};
 
 impl MegaManagerApp {
     pub fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -624,10 +623,9 @@ impl MegaManagerApp {
                                                     })
                                                     .is_some()
                                                 {
-                                                    window.push_notification(
-                                                        Notification::success(
-                                                            "Activity log restored.",
-                                                        ),
+                                                    app.push_toast(
+                                                        ToastKind::Success,
+                                                        "Activity log restored.",
                                                         cx,
                                                     );
                                                 }
@@ -700,10 +698,9 @@ impl MegaManagerApp {
                                             .is_some()
                                         {
                                             app.undo_cleared_history = Some(snapshot);
-                                            window.push_notification(
-                                                Notification::info(
-                                                    "Activity log cleared. Click Undo Clear to restore.",
-                                                ),
+                                            app.push_toast(
+                                                ToastKind::Info,
+                                                "Activity log cleared. Click Undo Clear to restore.",
                                                 cx,
                                             );
                                         }
@@ -991,32 +988,7 @@ impl MegaManagerApp {
                                         .icon(IconName::ArrowDown)
                                         .label(format!("Download v{}", avail.version))
                                         .on_click(cx.listener(move |app, _, _, cx| {
-                                            let ver = avail.version.clone();
-                                            app.update_state = UpdateUiState::Downloading {
-                                                version: ver.clone(),
-                                                progress: 0.0,
-                                            };
-                                            let tx = app.event_tx.clone();
-                                            let avail = avail.clone();
-                                            app.rt.spawn(async move {
-                                                let tx_prog = tx.clone();
-                                                let ver_prog = ver.clone();
-                                                let res = updater::download_and_stage_update(
-                                                    &avail,
-                                                    move |p| {
-                                                        let _ = tx_prog.send(
-                                                            UiEvent::UpdateDownloadProgress {
-                                                                version: ver_prog.clone(),
-                                                                progress: p,
-                                                            },
-                                                        );
-                                                    },
-                                                )
-                                                .await
-                                                .map_err(|e| e.to_string());
-                                                let _ = tx.send(UiEvent::UpdateStaged(res));
-                                            });
-                                            cx.notify();
+                                            app.start_update_download(avail.clone(), cx);
                                         })),
                                 )
                             })
@@ -1118,6 +1090,91 @@ impl MegaManagerApp {
                     _ => None,
                 },
                 |el, progress| el.child(progress_bar(progress, Palette::accent(), 6.0)),
+            )
+            // Serein-style update preference toggles
+            .child(
+                div()
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(Palette::border())
+                    .v_flex()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .v_flex()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(Palette::ink_primary())
+                                            .child("Check for updates automatically"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(Palette::ink_muted())
+                                            .child("Check GitHub Releases at startup and periodically in the background."),
+                                    ),
+                            )
+                            .child(
+                                div().flex_shrink_0().child(
+                                    Switch::new("set-check-upd-sw")
+                                        .checked(self.state.settings.check_updates_automatically)
+                                        .disabled(self.state_load_error.is_some())
+                                        .on_click(cx.listener(|app, checked, window, cx| {
+                                            app.update_settings_check_updates(
+                                                *checked, window, cx,
+                                            );
+                                        })),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .v_flex()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(Palette::ink_primary())
+                                            .child("Auto-update"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(Palette::ink_muted())
+                                            .child("Download and SHA-256 verify updates in the background. Restart when you are ready."),
+                                    ),
+                            )
+                            .child(
+                                div().flex_shrink_0().child(
+                                    Switch::new("set-auto-upd-sw")
+                                        .checked(self.state.settings.auto_download_updates)
+                                        .disabled(self.state_load_error.is_some())
+                                        .on_click(cx.listener(|app, checked, window, cx| {
+                                            app.update_settings_auto_download_updates(
+                                                *checked, window, cx,
+                                            );
+                                        })),
+                                ),
+                            ),
+                    ),
             )
     }
 }

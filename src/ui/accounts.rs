@@ -2,14 +2,13 @@ use crate::state::format_relative_age;
 use crate::ui::theme::{
     card, error_callout, freshness_pill, progress_bar, status_pill, Palette, MONO_FONT,
 };
-use crate::ui::MegaManagerApp;
+use crate::ui::{MegaManagerApp, ToastKind};
 use chrono::Utc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
 use gpui_component::switch::Switch;
-use gpui_component::{Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _};
+use gpui_component::{Disableable as _, IconName, Sizable as _, StyledExt as _};
 
 impl MegaManagerApp {
     pub fn render_accounts(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -67,19 +66,21 @@ impl MegaManagerApp {
                                     .on_click(cx.listener(|app, _, window, cx| {
                                         if let Some(best) = app.state.auto_select_account().cloned()
                                         {
-                                            window.push_notification(
-                                                Notification::info(format!(
+                                            app.push_toast(
+                                                ToastKind::Info,
+                                                format!(
                                                     "Selected {} ({}) via {}",
                                                     best.display_name(),
                                                     best.quota_summary(),
                                                     app.state.settings.auto_account_policy.label()
-                                                )),
+                                                ),
                                                 cx,
                                             );
                                             app.open_files_for_account(best.id, window, cx);
                                         } else {
-                                            window.push_notification(
-                                                Notification::warning("No enabled accounts found."),
+                                            app.push_toast(
+                                                ToastKind::Warning,
+                                                "No enabled accounts found.",
                                                 cx,
                                             );
                                         }

@@ -19,11 +19,11 @@ use crate::updater::{self, AvailableUpdate, StagedUpdate};
 use chrono::Utc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::InputState;
-use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::theme::{Theme, ThemeMode};
-use gpui_component::{IconName, Root, StyledExt as _, WindowExt as _};
+use gpui_component::{IconName, Root, Sizable as _, StyledExt as _};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -120,6 +120,21 @@ pub enum LogFilter {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Success,
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppToast {
+    pub id: u64,
+    pub kind: ToastKind,
+    pub message: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum UpdateUiState {
     Idle,
@@ -184,6 +199,7 @@ pub enum UiEvent {
     ToastSuccess(String),
     ToastWarning(String),
     ToastError(String),
+    DismissToast(u64),
     CopyAndToast {
         text: String,
         message: String,
@@ -243,6 +259,10 @@ pub struct MegaManagerApp {
 
     // Native Windows system tray controller (active only when close_to_tray is enabled)
     pub tray: TrayController,
+
+    // Bottom-right toast stack
+    pub toasts: Vec<AppToast>,
+    pub next_toast_id: u64,
 
     // Diagnostics info
     pub megacmd_path_display: String,
@@ -341,16 +361,42 @@ impl MegaManagerApp {
             });
         }
 
-        // Silent startup update check (2s delay so startup stays instant; skips network errors quietly).
+        // Silent startup + periodic (6h) update checker, respecting `check_updates_automatically`.
         {
+            let upd_store = store.clone();
             let upd_tx = event_tx.clone();
+            let initial_enabled = state.settings.check_updates_automatically;
             rt.spawn(async move {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                let res = updater::check_for_updates().await.map_err(|e| e.to_string());
-                let _ = upd_tx.send(UiEvent::UpdateCheckFinished {
-                    manual: false,
-                    result: res,
-                });
+                if initial_enabled {
+                    let res = updater::check_for_updates().await.map_err(|e| e.to_string());
+                    let _ = upd_tx.send(UiEvent::UpdateCheckFinished {
+                        manual: false,
+                        result: res,
+                    });
+                }
+                let mut periodic = tokio::time::interval(Duration::from_secs(6 * 3600));
+                periodic.tick().await;
+                loop {
+                    periodic.tick().await;
+                    let s_clone = upd_store.clone();
+                    let enabled = tokio::task::spawn_blocking(move || {
+                        s_clone
+                            .load()
+                            .map(|st| st.settings.check_updates_automatically)
+                            .unwrap_or(false)
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if !enabled {
+                        continue;
+                    }
+                    let res = updater::check_for_updates().await.map_err(|e| e.to_string());
+                    let _ = upd_tx.send(UiEvent::UpdateCheckFinished {
+                        manual: false,
+                        result: res,
+                    });
+                }
             });
         }
 
@@ -477,8 +523,95 @@ impl MegaManagerApp {
             update_restarting: false,
             backup_busy: false,
             tray,
+            toasts: Vec::new(),
+            next_toast_id: 1,
             megacmd_path_display,
         }
+    }
+
+    /// Pushes a bottom-right toast notification with automatic timed dismissal.
+    pub fn push_toast(
+        &mut self,
+        kind: ToastKind,
+        message: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_toast_id;
+        self.next_toast_id = self.next_toast_id.wrapping_add(1);
+        self.toasts.push(AppToast {
+            id,
+            kind,
+            message: message.into(),
+        });
+        if self.toasts.len() > 4 {
+            let excess = self.toasts.len() - 4;
+            self.toasts.drain(..excess);
+        }
+        let ttl = match kind {
+            ToastKind::Success | ToastKind::Info => Duration::from_secs(4),
+            ToastKind::Warning | ToastKind::Error => Duration::from_secs(6),
+        };
+        let tx = self.event_tx.clone();
+        self.rt.spawn(async move {
+            tokio::time::sleep(ttl).await;
+            let _ = tx.send(UiEvent::DismissToast(id));
+        });
+        cx.notify();
+    }
+
+    fn render_toast_stack(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.toasts.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .bottom(px(18.0))
+                .right(px(20.0))
+                .w(px(360.0))
+                .v_flex()
+                .gap(px(8.0))
+                .children(self.toasts.iter().map(|t| {
+                    let id = t.id;
+                    let (border, dot) = match t.kind {
+                        ToastKind::Success => (Palette::fresh_border(), Palette::fresh_ink()),
+                        ToastKind::Info => (Palette::info_border(), Palette::info_ink()),
+                        ToastKind::Warning => (Palette::due_border(), Palette::due_ink()),
+                        ToastKind::Error => (Palette::danger_border(), Palette::danger_ink()),
+                    };
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .rounded(px(10.0))
+                        .bg(Palette::surface_elevated())
+                        .border_1()
+                        .border_color(border)
+                        .shadow_md()
+                        .h_flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(div().size(px(8.0)).flex_shrink_0().rounded_full().bg(dot))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(Palette::ink_primary())
+                                .child(t.message.clone()),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("toast-x-{id}")))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.toasts.retain(|x| x.id != id);
+                                    cx.notify();
+                                })),
+                        )
+                })),
+        )
     }
 
     fn handle_ui_event(&mut self, ev: UiEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -517,9 +650,9 @@ impl MegaManagerApp {
                     self.fuse_mounts.clear();
                 }
                 if is_error {
-                    window.push_notification(Notification::error(message), cx);
+                    self.push_toast(ToastKind::Error, message, cx);
                 } else {
-                    window.push_notification(Notification::success(message), cx);
+                    self.push_toast(ToastKind::Success, message, cx);
                 }
             }
             UiEvent::RequestMfa { email, tx } => {
@@ -577,7 +710,7 @@ impl MegaManagerApp {
                 self.file_op_busy = false;
                 self.fuse_busy = false;
                 self.browser_error = Some(message.clone());
-                window.push_notification(Notification::error(message), cx);
+                self.push_toast(ToastKind::Error, message, cx);
             }
             UiEvent::FuseMountsUpdated(mounts) => {
                 self.fuse_mounts = mounts;
@@ -606,23 +739,44 @@ impl MegaManagerApp {
             }
             UiEvent::UpdateCheckFinished { manual, result } => match result {
                 Ok(Some(avail)) => {
-                    let ver = avail.version.clone();
-                    self.update_state = UpdateUiState::Available(avail);
-                    window.push_notification(
-                        Notification::info(format!(
-                            "MEGA Pulse v{ver} is available — open Settings → Software Updates to install."
-                        )),
-                        cx,
+                    let already_ready = matches!(
+                        &self.update_state,
+                        UpdateUiState::ReadyToRestart(s) if s.version == avail.version
                     );
+                    let already_downloading = matches!(
+                        &self.update_state,
+                        UpdateUiState::Downloading { version, .. } if *version == avail.version
+                    );
+                    if already_ready || already_downloading {
+                        return;
+                    }
+                    let ver = avail.version.clone();
+                    if self.state.settings.auto_download_updates {
+                        self.start_update_download(avail, cx);
+                        if manual {
+                            self.push_toast(
+                                ToastKind::Info,
+                                format!("Downloading MEGA Pulse v{ver} in the background…"),
+                                cx,
+                            );
+                        }
+                    } else {
+                        self.update_state = UpdateUiState::Available(avail);
+                        self.push_toast(
+                            ToastKind::Info,
+                            format!(
+                                "MEGA Pulse v{ver} is available — open Settings → Software Updates to install."
+                            ),
+                            cx,
+                        );
+                    }
                 }
                 Ok(None) => {
                     if manual {
                         self.update_state = UpdateUiState::UpToDate;
-                        window.push_notification(
-                            Notification::success(format!(
-                                "MEGA Pulse v{} is up to date.",
-                                env!("CARGO_PKG_VERSION")
-                            )),
+                        self.push_toast(
+                            ToastKind::Success,
+                            format!("MEGA Pulse v{} is up to date.", env!("CARGO_PKG_VERSION")),
                             cx,
                         );
                     }
@@ -630,7 +784,7 @@ impl MegaManagerApp {
                 Err(err) => {
                     if manual {
                         self.update_state = UpdateUiState::Error(err.clone());
-                        window.push_notification(Notification::error(err), cx);
+                        self.push_toast(ToastKind::Error, err, cx);
                     }
                 }
             },
@@ -641,16 +795,17 @@ impl MegaManagerApp {
                 Ok(staged) => {
                     let ver = staged.version.clone();
                     self.update_state = UpdateUiState::ReadyToRestart(staged);
-                    window.push_notification(
-                        Notification::success(format!(
-                            "MEGA Pulse v{ver} verified (SHA-256) and ready. Click Restart & Install v{ver}."
-                        )),
+                    self.push_toast(
+                        ToastKind::Success,
+                        format!(
+                            "MEGA Pulse v{ver} downloaded & verified. Restart when ready (Settings → Software Updates)."
+                        ),
                         cx,
                     );
                 }
                 Err(err) => {
                     self.update_state = UpdateUiState::Error(err.clone());
-                    window.push_notification(Notification::error(err), cx);
+                    self.push_toast(ToastKind::Error, err, cx);
                 }
             },
             UiEvent::UpdateSwapPrepared(res) => match res {
@@ -660,7 +815,7 @@ impl MegaManagerApp {
                 }
                 Err(err) => {
                     self.update_restarting = false;
-                    window.push_notification(Notification::error(err), cx);
+                    self.push_toast(ToastKind::Error, err, cx);
                 }
             },
             UiEvent::PromptImportPassphrase { path, error } => {
@@ -708,20 +863,23 @@ impl MegaManagerApp {
             }
             UiEvent::ToastSuccess(msg) => {
                 self.file_op_busy = false;
-                window.push_notification(Notification::success(msg), cx);
+                self.push_toast(ToastKind::Success, msg, cx);
             }
             UiEvent::ToastWarning(msg) => {
-                window.push_notification(Notification::warning(msg), cx);
+                self.push_toast(ToastKind::Warning, msg, cx);
             }
             UiEvent::ToastError(msg) => {
                 self.file_op_busy = false;
                 self.fuse_busy = false;
-                window.push_notification(Notification::error(msg), cx);
+                self.push_toast(ToastKind::Error, msg, cx);
+            }
+            UiEvent::DismissToast(id) => {
+                self.toasts.retain(|t| t.id != id);
             }
             UiEvent::CopyAndToast { text, message } => {
                 self.file_op_busy = false;
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                window.push_notification(Notification::success(message), cx);
+                self.push_toast(ToastKind::Success, message, cx);
             }
         }
         cx.notify();
@@ -731,7 +889,7 @@ impl MegaManagerApp {
 impl Render for MegaManagerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dialog_layer = Root::render_dialog_layer(window, cx);
-        let notification_layer = Root::render_notification_layer(window, cx);
+        let toast_layer = self.render_toast_stack(cx);
 
         div()
             .size_full()
@@ -793,7 +951,7 @@ impl Render for MegaManagerApp {
                     ),
             )
             .children(dialog_layer)
-            .children(notification_layer)
+            .children(toast_layer)
     }
 }
 
