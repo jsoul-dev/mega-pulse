@@ -1,6 +1,6 @@
 [package]
 name = "mega-pulse"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 description = "Native Rust + GPUI desktop manager, keepalive heartbeat daemon, file browser, and WinFsp mounter for MEGA.nz accounts"
 license = "MIT"

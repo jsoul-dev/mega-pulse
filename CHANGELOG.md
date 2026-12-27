@@ -4,6 +4,21 @@ All notable changes to **MEGA Pulse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.5] - 2026-12-27
+
+### Security & Hardening
+- **Fail-Closed Active-Session Reuse**: Replaced boolean session-reuse flags with explicit `SessionMode` (`ReuseActiveOnly` / `ReuseActiveOrLogin` / `FreshLogin`) so single-account quota checks, refreshes, and jobs reusing an active session never silently fall back to `logout` on a `whoami` mismatch and always enforce fail-closed HTTPS (`enforce_https`).
+- **Active Mount & Explorer Safety**: Removing an account with active WinFsp mounts now warns explicitly (`Unmount & Remove Account`) and verifies the active session matches before logging out; WinFsp **Open** resolves `%SystemRoot%\explorer.exe` explicitly (supporting both drive letters and local mount folders); headless and background scheduler runs fail closed when mount status cannot be verified.
+- **Updater & Persistence Races**: Surfaced `state.json` persistence errors during single-account active refreshes, paused startup update checks in fail-closed load mode, disabled **Check for Updates** while an update is already staged (`ReadyToRestart`), blocked concurrent downloads, and kept background auto-download errors silent.
+
+### Fixed & Polished
+- **Bottom-Right Toast Stack**: Added `.occlude()` to every toast card (fixing click-through onto buttons and modal scrims), distinct semantic severity icons, `24×24px` dismiss buttons with tooltip, sticky error toasts, hover-pause on timed toasts, `200ms` cubic ease-out fade-in, and a 3-toast height cap.
+- **Clickable Switches & Update Toggles**: Restored full-row click targets on all `Switch` rows, disabled and dimmed **Auto-Update** when **Check for Updates Automatically** is off, normalized Settings titles to Title Case, and disabled the WinFsp `Read-only` switch when unconnected or already mounted.
+- **WinFsp & File Browser Edge Cases**: Keyed `Folder Mounted` strictly on `is_connected && remote_path`, disambiguated colliding mount names (`_2`, `_3`), handled spaced local mount paths and header dividers in `fuse-show`, reset directory state when clicking the sidebar active session for a different account, and guarded `Load Files` / `Connect` / account chips during active refreshes.
+
+### Refactored
+- Extracted WinFsp mount controls & path validation into `src/ui/mount_bar.rs` and remote Cloud Drive / transfer actions into `src/ui/remote_ops.rs`.
+
 ## [1.0.4] - 2026-12-27
 
 ### Added
