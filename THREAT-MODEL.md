@@ -65,14 +65,14 @@
 - sinks: Filesystem writes, `System32\reg.exe`, `System32\schtasks.exe`, Win32 named mutex, `Shell_NotifyIconW`.
 
 ### S4 GPUI Desktop Workspace & Event Loop
-- paths: `src/ui/mod.rs`, `src/ui/theme.rs`, `src/ui/sidebar.rs`, `src/ui/dialogs.rs`, `src/ui/ops.rs`, `src/ui/dashboard.rs`, `src/ui/accounts.rs`, `src/ui/files.rs`, `src/ui/transfers.rs`, `src/ui/scheduler.rs`, `src/ui/settings_logs.rs`
+- paths: `src/ui/mod.rs`, `src/ui/theme.rs`, `src/ui/sidebar.rs`, `src/ui/dialogs.rs`, `src/ui/ops.rs`, `src/ui/remote_ops.rs`, `src/ui/dashboard.rs`, `src/ui/accounts.rs`, `src/ui/files.rs`, `src/ui/mount_bar.rs`, `src/ui/transfers.rs`, `src/ui/scheduler.rs`, `src/ui/settings_logs.rs`
 - reached by: P3 (and renders sanitized remote strings from P1)
 - input: User form fields (credentials, TOTP, backup passphrases, remote paths, mount names, job configs) and `AppState`.
 - invariants:
   - I12 Startup `store.load()` failures fail closed (`state_load_error.is_some()`) and pause all state mutations via `update_state`. Enforced: `src/ui/mod.rs` `MegaManagerApp::new`, `src/ui/ops.rs` `MegaManagerApp::update_state`.
   - I13 Keyring writes during Add/Edit/Import roll back on failure. Enforced: `src/ui/dialogs.rs` `MegaManagerApp::commit_account_save`; `src/backup.rs` `import_backup_file`.
   - I14 Interactive secrets (passwords, TOTP, 2FA codes, backup passphrases) are wrapped in `Zeroizing<String>` and scrubbed from modal `InputState` entities in `.on_close`. Enforced: `src/ui/dialogs.rs` `open_account_dialog`, `open_mfa_dialog`, `open_export_backup_dialog`, `open_import_passphrase_dialog`.
-  - I15 Session switches/logouts (including removing the active account) while a WinFsp mount is active prompt with confirmation (or abort headless/background runs, failing closed if mount status cannot be verified), remote mutations verify `current_whoami()` under `mega_op_lock`, and Explorer mount launches resolve `%SystemRoot%\explorer.exe` explicitly. Enforced: `src/ui/dialogs.rs` `guard_session_switch`, `open_delete_account_dialog`; `src/ui/ops.rs` `verify_active_session_matches`; `src/ui/files.rs` `explorer_exe_path`; `src/runner.rs` `run_headless`.
+  - I15 Session switches/logouts (including removing the active account) while a WinFsp mount is active prompt with confirmation (or abort headless/background runs, failing closed if mount status cannot be verified), remote mutations verify `current_whoami()` under `mega_op_lock`, and Explorer mount launches resolve `%SystemRoot%\explorer.exe` explicitly. Enforced: `src/ui/dialogs.rs` `guard_session_switch`, `open_delete_account_dialog`; `src/ui/remote_ops.rs` `verify_active_session_matches`; `src/ui/mount_bar.rs` `explorer_exe_path`, `resolve_openable_mount_path`; `src/runner.rs` `run_headless`.
 - sinks: Windows Credential Manager, `StateStore::update`, GPUI UI state and clipboard.
 
 ### S5 Encrypted Vault Backup & In-App Auto-Updater
