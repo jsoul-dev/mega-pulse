@@ -521,10 +521,18 @@ impl MegaManagerApp {
                                 app.browser_account_id = app.state.accounts.first().map(|a| a.id);
                                 app.browser_path = "/".to_string();
                                 app.browser_entries.clear();
+                                app.browser_loaded_for = None;
                                 app.browser_error = None;
                             }
                             if app.active_session_account == Some(id) {
                                 app.active_session_account = None;
+                                app.browser_loaded_for = None;
+                                app.fuse_mounts.clear();
+                                let lock = Arc::clone(&app.mega_op_lock);
+                                app.rt.spawn(async move {
+                                    let _guard = lock.lock().await;
+                                    let _ = mega_client::logout_session().await;
+                                });
                             }
                             if app.new_job_account_id == Some(id) {
                                 app.new_job_account_id = app.state.accounts.first().map(|a| a.id);

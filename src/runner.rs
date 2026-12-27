@@ -1,5 +1,7 @@
 use crate::mega_client::{
-    run_account_heartbeat, run_quota_check, sanitize_untrusted_text, RefreshError, RefreshStep,
+    current_whoami, ensure_https_enabled, fetch_quota_active, run_account_heartbeat,
+    run_account_heartbeat_on_active_session, run_quota_check, sanitize_untrusted_text,
+    RefreshError, RefreshStep,
 };
 use crate::secrets::SecretStore;
 use crate::state::{
@@ -98,37 +100,60 @@ pub fn load_account_credentials(
     Ok((password, auto_totp))
 }
 
-pub async fn run_job_action(
+/// Runs a scheduled job action, optionally reusing an already-authenticated MEGAcmd session
+/// for `account` without logging out or disturbing WinFsp mounts.
+/// Returns `(result, session_preserved)`.
+pub async fn run_job_action_ex(
     account: &AccountRecord,
     action: JobActionType,
     secrets: &dyn SecretStore,
     callbacks: &mut dyn RefreshCallbacks,
-) -> AccountRunResult {
+    reuse_active: bool,
+) -> (AccountRunResult, bool) {
     match action {
         JobActionType::TouchMaintenanceFile => {
-            refresh_single_account(account, secrets, callbacks).await
+            refresh_single_account_ex(account, secrets, callbacks, reuse_active).await
         }
         JobActionType::RefreshQuota | JobActionType::HealthCheck => {
             let started = Instant::now();
-            let (password, auto_totp) = match load_account_credentials(account, secrets) {
-                Ok(creds) => creds,
-                Err(msg) => {
-                    return AccountRunResult::outcome_only(
-                        account,
-                        RunOutcome::Failed,
-                        msg,
-                        started,
-                    );
-                }
-            };
+            let can_reuse = reuse_active
+                && current_whoami()
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(&account.email));
+
             callbacks.on_step(account.id, RefreshStep::FetchingQuota);
-            match run_quota_check(
-                &account.email,
-                &password,
-                auto_totp.as_deref().map(String::as_str),
-            )
-            .await
-            {
+            let (quota_res, preserved) = if can_reuse {
+                let _ = ensure_https_enabled().await;
+                (fetch_quota_active().await, true)
+            } else {
+                let (password, auto_totp) = match load_account_credentials(account, secrets) {
+                    Ok(creds) => creds,
+                    Err(msg) => {
+                        return (
+                            AccountRunResult::outcome_only(
+                                account,
+                                RunOutcome::Failed,
+                                msg,
+                                started,
+                            ),
+                            false,
+                        );
+                    }
+                };
+                (
+                    run_quota_check(
+                        &account.email,
+                        &password,
+                        auto_totp.as_deref().map(String::as_str),
+                    )
+                    .await,
+                    false,
+                )
+            };
+
+            let res = match quota_res {
                 Ok((used, total)) => AccountRunResult {
                     account_id: account.id,
                     email: account.email.clone(),
@@ -155,7 +180,8 @@ pub async fn run_job_action(
                     err.to_string(),
                     started,
                 ),
-            }
+            };
+            (res, preserved)
         }
     }
 }
@@ -165,68 +191,107 @@ pub async fn refresh_single_account(
     secrets: &dyn SecretStore,
     callbacks: &mut dyn RefreshCallbacks,
 ) -> AccountRunResult {
+    refresh_single_account_ex(account, secrets, callbacks, false)
+        .await
+        .0
+}
+
+/// Refreshes a single account's keepalive heartbeat, optionally reusing an already-authenticated
+/// MEGAcmd session for `account` without logging out or unmounting WinFsp drives.
+/// Returns `(result, session_preserved)`.
+pub async fn refresh_single_account_ex(
+    account: &AccountRecord,
+    secrets: &dyn SecretStore,
+    callbacks: &mut dyn RefreshCallbacks,
+    reuse_active: bool,
+) -> (AccountRunResult, bool) {
     let started = Instant::now();
-
-    let (password, auto_totp) = match load_account_credentials(account, secrets) {
-        Ok(creds) => creds,
-        Err(msg) => {
-            return AccountRunResult::outcome_only(account, RunOutcome::Failed, msg, started);
-        }
-    };
-
     let folder = account.effective_folder();
-    let first_attempt = run_account_heartbeat(
-        &account.email,
-        &password,
-        auto_totp.as_deref().map(String::as_str),
-        folder,
-        |step| {
-            callbacks.on_step(account.id, step);
-        },
-    )
-    .await;
 
-    let final_result = match first_attempt {
-        Ok(success) => Ok(success),
-        Err(RefreshError::MfaRequired) => {
-            callbacks.on_step(account.id, RefreshStep::WaitingForMfa);
-            let prompted = callbacks.request_mfa_code(account.id, &account.email).await;
-            match prompted {
-                Some(code) => {
-                    let trimmed = Zeroizing::new(code.trim().to_string());
-                    if trimmed.is_empty() {
-                        return AccountRunResult::outcome_only(
-                            account,
-                            RunOutcome::Skipped2Fa,
-                            "2FA code was empty; refresh skipped. Retry and enter a 6-digit code.",
-                            started,
+    let can_reuse = reuse_active
+        && current_whoami()
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|e| e.eq_ignore_ascii_case(&account.email));
+
+    let (final_result, preserved) = if can_reuse {
+        let res = run_account_heartbeat_on_active_session(folder, |step| {
+            callbacks.on_step(account.id, step);
+        })
+        .await;
+        (res, true)
+    } else {
+        let (password, auto_totp) = match load_account_credentials(account, secrets) {
+            Ok(creds) => creds,
+            Err(msg) => {
+                return (
+                    AccountRunResult::outcome_only(account, RunOutcome::Failed, msg, started),
+                    false,
+                );
+            }
+        };
+
+        let first_attempt = run_account_heartbeat(
+            &account.email,
+            &password,
+            auto_totp.as_deref().map(String::as_str),
+            folder,
+            |step| {
+                callbacks.on_step(account.id, step);
+            },
+        )
+        .await;
+
+        let res = match first_attempt {
+            Ok(success) => Ok(success),
+            Err(RefreshError::MfaRequired) => {
+                callbacks.on_step(account.id, RefreshStep::WaitingForMfa);
+                let prompted = callbacks.request_mfa_code(account.id, &account.email).await;
+                match prompted {
+                    Some(code) => {
+                        let trimmed = Zeroizing::new(code.trim().to_string());
+                        if trimmed.is_empty() {
+                            return (
+                                AccountRunResult::outcome_only(
+                                    account,
+                                    RunOutcome::Skipped2Fa,
+                                    "2FA code was empty; refresh skipped. Retry and enter a 6-digit code.",
+                                    started,
+                                ),
+                                false,
+                            );
+                        }
+                        run_account_heartbeat(
+                            &account.email,
+                            &password,
+                            Some(trimmed.as_str()),
+                            folder,
+                            |step| {
+                                callbacks.on_step(account.id, step);
+                            },
+                        )
+                        .await
+                    }
+                    None => {
+                        return (
+                            AccountRunResult::outcome_only(
+                                account,
+                                RunOutcome::Skipped2Fa,
+                                "2FA required; save a TOTP secret in Edit Account or enter a code in the desktop app.",
+                                started,
+                            ),
+                            false,
                         );
                     }
-                    run_account_heartbeat(
-                        &account.email,
-                        &password,
-                        Some(trimmed.as_str()),
-                        folder,
-                        |step| {
-                            callbacks.on_step(account.id, step);
-                        },
-                    )
-                    .await
-                }
-                None => {
-                    return AccountRunResult::outcome_only(
-                        account,
-                        RunOutcome::Skipped2Fa,
-                        "2FA required; save a TOTP secret in Edit Account or enter a code in the desktop app.",
-                        started,
-                    );
                 }
             }
-        }
-        Err(other) => Err(other),
+            Err(other) => Err(other),
+        };
+        (res, false)
     };
 
-    match final_result {
+    let outcome = match final_result {
         Ok(success) => {
             let orphan_note = if success.cleaned_orphans > 0 {
                 format!(" (cleaned {} leftover)", success.cleaned_orphans)
@@ -253,7 +318,8 @@ pub async fn refresh_single_account(
         Err(err) => {
             AccountRunResult::outcome_only(account, RunOutcome::Failed, err.to_string(), started)
         }
-    }
+    };
+    (outcome, preserved)
 }
 
 pub fn apply_run_result(state: &mut AppState, result: &AccountRunResult) {

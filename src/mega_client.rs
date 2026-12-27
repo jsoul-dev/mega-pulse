@@ -1316,6 +1316,32 @@ pub async fn run_quota_check(
     res
 }
 
+/// Runs the upload-verify-delete heartbeat directly on an already-authenticated MEGAcmd
+/// session without logging out or disturbing active WinFsp mounts.
+pub async fn run_account_heartbeat_on_active_session<F>(
+    maintenance_folder: &str,
+    mut on_step: F,
+) -> Result<RefreshSuccess, RefreshError>
+where
+    F: FnMut(RefreshStep),
+{
+    let started = Instant::now();
+    let client_path = locate_mega_client()?;
+    let remote_folder = normalize_remote_folder(maintenance_folder)?;
+    enforce_https(&client_path).await?;
+
+    let (quota_used_bytes, quota_total_bytes, cleaned_orphans, uploaded_filename) =
+        perform_authenticated_heartbeat(&client_path, &remote_folder, &mut on_step).await?;
+
+    Ok(RefreshSuccess {
+        quota_used_bytes,
+        quota_total_bytes,
+        cleaned_orphans,
+        uploaded_filename,
+        duration_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
 pub async fn run_account_heartbeat<F>(
     email: &str,
     password: &str,

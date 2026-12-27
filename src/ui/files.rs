@@ -125,7 +125,9 @@ impl MegaManagerApp {
                                         "Reload"
                                     })
                                     .disabled(
-                                        selected_account_id.is_none() || self.browser_loading,
+                                        selected_account_id.is_none()
+                                            || self.browser_loading
+                                            || self.is_busy,
                                     )
                                     .on_click(cx.listener(move |app, _, window, cx| {
                                         if let Some(acc_id) = selected_account_id {

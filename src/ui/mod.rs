@@ -452,6 +452,7 @@ impl MegaManagerApp {
                         tick_secrets.as_ref(),
                         &tick_tx,
                         false,
+                        true,
                     )
                     .await;
                     let _ = tick_tx.send(UiEvent::AccountRunFinished(acc.id));
