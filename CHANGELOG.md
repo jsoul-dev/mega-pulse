@@ -4,6 +4,12 @@ All notable changes to **MEGA Pulse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.7] - 2026-12-29
+
+### Fixed
+- **Exit Hang & Reopen Reliability**: Decoupled `tokio::runtime::Runtime` ownership from `MegaManagerApp` (passing only a `tokio::runtime::Handle` into the GPUI app) so dropping the window inside Win32 `WM_DESTROY` never blocks the UI thread indefinitely on parked background/DNS/update threads. Added explicit `cx.on_window_closed` quit handling, dropped `SingleInstanceGuard` before a bounded `400ms` runtime shutdown, and ensured `cx.open_window` failures exit cleanly instead of leaving a hidden zombie process.
+- **System Tray Re-Entrancy Safety**: Switched the Win32 tray host's `GWLP_USERDATA` from `Box` to per-frame strong `Rc<TrayWindowState>` clones and guarded post-menu command dispatch on `force_quit`, preventing re-entrant `WM_NCDESTROY` use-after-free if shutdown occurs while the tray context menu is open.
+
 ## [1.0.6] - 2026-12-29
 
 ### Added
