@@ -893,8 +893,13 @@ impl MegaManagerApp {
                     }
                 }
                 Ok(None) => {
-                    if manual {
+                    if !matches!(
+                        self.update_state,
+                        UpdateUiState::Downloading { .. } | UpdateUiState::ReadyToRestart(_)
+                    ) {
                         self.update_state = UpdateUiState::UpToDate;
+                    }
+                    if manual {
                         self.push_toast(
                             ToastKind::Success,
                             format!("MEGA Pulse v{} is up to date.", env!("CARGO_PKG_VERSION")),
