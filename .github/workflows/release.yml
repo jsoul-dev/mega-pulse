@@ -20,6 +20,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Determine release tag and version
         id: meta
@@ -44,6 +46,61 @@ jobs:
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          $ver = $env:VERSION
+          $tag = $env:TAG
+          $repo = $env:REPO
+          $lines = Get-Content CHANGELOG.md
+          $pattern = '^## \[' + [regex]::Escape($ver) + '\](?:\s*-\s*.*)?$'
+          $inSection = $false
+          $body = New-Object System.Collections.Generic.List[string]
+          foreach ($line in $lines) {
+            if (-not $inSection) {
+              if ($line -match $pattern) {
+                $inSection = $true
+              }
+              continue
+            }
+            if ($line -match '^## \[' -or $line -match '^\[[^\]]+\]:\s*https?://') {
+              break
+            }
+            $body.Add($line)
+          }
+          $notes = ($body -join "`n").Trim()
+          if ([string]::IsNullOrWhiteSpace($notes)) {
+            throw "CHANGELOG.md is missing a non-empty '## [$ver]' section. Add release notes before tagging $tag."
+          }
+
+          $tags = @(git tag --list 'v*' --sort=version:refname)
+          $idx = [Array]::IndexOf($tags, $tag)
+          $compareLine = if ($idx -gt 0) {
+            $prevTag = $tags[$idx - 1]
+            "**Full Changelog**: https://github.com/$repo/compare/$prevTag...$tag"
+          } else {
+            "**Full Changelog**: https://github.com/$repo/commits/$tag"
+          }
+
+          $fullNotes = @(
+            $notes
+            ""
+            "---"
+            "### Downloads"
+            "- **Installer (recommended):** ``mega-pulse-$tag-windows-x64-setup.exe`` (per-user NSIS installer, zero UAC)"
+            "- **Portable:** ``mega-pulse-$tag-windows-x64-portable.zip`` (standalone ``mega-pulse.exe``)"
+            "- **Checksums:** Verify with ``SHA256SUMS.txt``"
+            ""
+            $compareLine
+          ) -join "`n"
+
+          Set-Content -Path release-notes.md -Value ($fullNotes + "`n") -Encoding utf8NoBOM -NoNewline
+          Write-Host "Extracted release notes for $tag ($($notes.Length) chars)."
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -108,7 +165,8 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: MEGA Pulse ${{ steps.meta.outputs.tag }}
-          generate_release_notes: true
+          body_path: release-notes.md
+          generate_release_notes: false
           files: |
             release-artifacts/mega-pulse-*-windows-x64-portable.zip
             release-artifacts/mega-pulse-*-windows-x64-setup.exe

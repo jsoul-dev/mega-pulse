@@ -86,3 +86,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Single-Instance GUI Guard**: Per-user Windows named mutex with verified `EnumWindows` PID-image focus handoff while keeping headless `--run-all` CLI runs unblocked.
 - **Distribution**: Portable Windows x64 `.zip`, per-user NSIS Windows installer (`setup.exe`), and `SHA256SUMS.txt` published via GitHub Actions.
 - **Lossless Auto-Migration**: Automatically migrates legacy `%APPDATA%\mega-keepalive\state.json` and Windows Credential Manager secrets on first launch.
+
+[1.0.8]: https://github.com/jsoul-dev/mega-pulse/compare/v1.0.7...v1.0.8
+[1.0.7]: https://github.com/jsoul-dev/mega-pulse/compare/v1.0.6...v1.0.7
+[1.0.6]: https://github.com/jsoul-dev/mega-pulse/compare/v1.0.5...v1.0.6
+[1.0.5]: https://github.com/jsoul-dev/mega-pulse/compare/v1.0.4...v1.0.5
+[1.0.4]: https://github.com/jsoul-dev/mega-pulse/compare/v1.0.3...v1.0.4
+[1.0.3]: https://github.com/jsoul-dev/mega-pulse/compare/v1.0.2...v1.0.3
+[1.0.2]: https://github.com/jsoul-dev/mega-pulse/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/jsoul-dev/mega-pulse/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/jsoul-dev/mega-pulse/releases/tag/v1.0.0
