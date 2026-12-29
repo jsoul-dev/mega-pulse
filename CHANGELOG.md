@@ -4,6 +4,12 @@ All notable changes to **MEGA Pulse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.6] - 2026-12-29
+
+### Added
+- **Silent Install-on-Exit for Auto-Updates**: When a SHA-256-verified update has already been staged in the background, exiting MEGA Pulse normally (via window close when Close-to-Tray is off, or **Quit MEGA Pulse** from the system tray) now applies the update automatically in the background without reopening — so the very next time you launch MEGA Pulse, you're already on the new version. Clicking **Restart & Install** continues to swap and relaunch immediately.
+- **Startup Update Staging Cleanup**: Automatically removes stale `%TEMP%\megapulse-update-*` staging folders left behind by interrupted sessions while respecting exclusive `.lock` handles of concurrent instances and skipping Windows symlinks/NTFS junctions.
+
 ## [1.0.5] - 2026-12-27
 
 ### Security & Hardening
