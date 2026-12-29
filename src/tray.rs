@@ -121,6 +121,7 @@ mod win32_tray {
     use core::cell::Cell;
     use core::ffi::c_void;
     use std::ptr;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -433,6 +434,9 @@ mod win32_tray {
                 chosen
             };
             self.menu_open.set(false);
+            if self.force_quit.load(Ordering::SeqCst) {
+                return;
+            }
 
             match cmd {
                 MENU_ID_OPEN => {
@@ -457,19 +461,22 @@ mod win32_tray {
         w_param: usize,
         l_param: isize,
     ) -> isize {
-        let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayWindowState;
+        let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TrayWindowState;
         if !state_ptr.is_null() {
             if msg == WM_NCDESTROY {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                let boxed = Box::from_raw(state_ptr);
-                boxed.tray_hwnd_slot.store(0, Ordering::SeqCst);
-                boxed.apply_visibility(hwnd, false);
-                drop(boxed);
+                let state = Rc::from_raw(state_ptr);
+                state.tray_hwnd_slot.store(0, Ordering::SeqCst);
+                state.apply_visibility(hwnd, false);
+                drop(state);
                 return DefWindowProcW(hwnd, msg, w_param, l_param);
             }
 
-            // Shared `&TrayWindowState` reference only — sound even under nested `TrackPopupMenu` re-entrancy.
-            let state: &TrayWindowState = &*state_ptr;
+            // Hold a strong `Rc` clone for the duration of this wndproc frame so re-entrant
+            // `DestroyWindow` / `WM_NCDESTROY` (including inside `TrackPopupMenu`) can never
+            // free `TrayWindowState` while an outer frame still references it.
+            Rc::increment_strong_count(state_ptr);
+            let state = Rc::from_raw(state_ptr);
             if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
                 state.icon_added.set(false);
                 state.sync_visibility(hwnd);
@@ -584,7 +591,7 @@ mod win32_tray {
             let taskbar_created_msg = RegisterWindowMessageW(taskbar_msg_name.as_ptr());
             let h_icon = load_embedded_app_icon(h_instance);
 
-            let state_raw = Box::into_raw(Box::new(TrayWindowState {
+            let state_raw = Rc::into_raw(Rc::new(TrayWindowState {
                 visible_desired: Arc::clone(&visible_desired),
                 force_quit: Arc::clone(&force_quit),
                 tray_hwnd_slot: Arc::clone(&tray_hwnd_slot),
@@ -597,7 +604,7 @@ mod win32_tray {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_raw as isize);
             tray_hwnd_slot.store(hwnd as usize, Ordering::SeqCst);
 
-            // Sync initial visibility via the window's own message queue (never reborrowing `Box`).
+            // Sync initial visibility via the window's own message queue.
             if force_quit.load(Ordering::SeqCst) {
                 PostMessageW(hwnd, WM_APP_SHUTDOWN, 0, 0);
             } else {

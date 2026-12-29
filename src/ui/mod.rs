@@ -1121,6 +1121,9 @@ pub fn run_gui(
     secrets: Arc<dyn SecretStore>,
     rt: RuntimeHandle,
 ) -> anyhow::Result<()> {
+    let open_err: Arc<std::sync::Mutex<Option<anyhow::Error>>> = Arc::new(std::sync::Mutex::new(None));
+    let open_err_cb = Arc::clone(&open_err);
+
     let app = Application::new().with_assets(MegaAssets);
     app.run(move |cx| {
         gpui_component::init(cx);
@@ -1153,10 +1156,21 @@ pub fn run_gui(
         let secrets = Arc::clone(&secrets);
         let rt = rt.clone();
 
-        let _ = cx.open_window(window_opts, move |window, cx| {
+        if let Err(err) = cx.open_window(window_opts, move |window, cx| {
             let view = cx.new(|cx| MegaManagerApp::new(store, secrets, rt, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
-        });
+        }) {
+            if let Ok(mut slot) = open_err_cb.lock() {
+                *slot = Some(err);
+            }
+            cx.quit();
+        }
     });
+
+    if let Ok(mut slot) = open_err.lock() {
+        if let Some(err) = slot.take() {
+            return Err(err);
+        }
+    }
     Ok(())
 }
