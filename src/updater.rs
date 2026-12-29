@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -35,6 +36,10 @@ pub struct StagedUpdate {
     pub staging_dir: PathBuf,
     pub extracted_exe: PathBuf,
     pub extracted_sha256: String,
+    /// Exclusive handle to `staging_dir\.lock` held while staged so concurrent
+    /// `--state-path` instances never delete an active staging directory; released
+    /// automatically by the OS when MEGA Pulse exits before the swap helper cleans up.
+    _lock_file: Arc<File>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -339,6 +344,8 @@ where
     let staging_dir =
         std::env::temp_dir().join(format!("megapulse-update-{}", Uuid::new_v4().simple()));
     fs::create_dir(&staging_dir).context("Could not create exclusive update staging directory")?;
+    let lock_file = open_staging_lock_exclusive(&staging_dir.join(".lock"))
+        .context("Could not lock update staging directory")?;
     let zip_path = staging_dir.join("update.zip");
 
     let stage_result: Result<(PathBuf, String)> = async {
@@ -412,8 +419,10 @@ where
             staging_dir,
             extracted_exe,
             extracted_sha256,
+            _lock_file: Arc::new(lock_file),
         }),
         Err(err) => {
+            drop(lock_file);
             let _ = fs::remove_dir_all(&staging_dir);
             Err(err)
         }
@@ -492,7 +501,7 @@ if ($swapped) {
   if ($newVer -and (Test-Path -LiteralPath $uninstallKey)) {
     Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayVersion' -Value $newVer -ErrorAction SilentlyContinue
   }
-  if ($relaunch -ne '0') {
+  if ($relaunch -eq '1') {
     $workDir = [System.IO.Path]::GetDirectoryName($target)
     if ([System.IO.Path]::GetExtension($target).Equals('.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
       try { Start-Process -FilePath $target -WorkingDirectory $workDir } catch {}
@@ -517,10 +526,24 @@ fn read_pipe_tail(pipe: Option<impl Read>) -> String {
         .collect()
 }
 
+/// Opens `lock_path` exclusively (`share_mode(0)` on Windows) so concurrent MEGA Pulse
+/// instances cannot delete an in-use update staging directory.
+fn open_staging_lock_exclusive(lock_path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0);
+    }
+    opts.open(lock_path)
+}
+
 /// Best-effort startup cleanup of stale `%TEMP%\megapulse-update-<32-hex>` staging directories
-/// left behind by aborted or interrupted update sessions. Never follows symlinks.
+/// left behind by aborted or interrupted update sessions. Never follows symlinks or NTFS
+/// junctions and skips directories actively locked by another running instance.
 pub fn cleanup_stale_staging_dirs() {
-    cleanup_stale_staging_dirs_in(&std::env::temp_dir(), Duration::from_secs(60));
+    cleanup_stale_staging_dirs_in(&std::env::temp_dir(), Duration::from_secs(3600));
 }
 
 fn cleanup_stale_staging_dirs_in(base_dir: &Path, min_age: Duration) {
@@ -546,6 +569,14 @@ fn cleanup_stale_staging_dirs_in(base_dir: &Path, min_age: Duration) {
         if !meta.is_dir() || meta.file_type().is_symlink() {
             continue;
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                continue;
+            }
+        }
         if !min_age.is_zero() {
             let is_old = meta
                 .modified()
@@ -554,6 +585,14 @@ fn cleanup_stale_staging_dirs_in(base_dir: &Path, min_age: Duration) {
                 .is_some_and(|age| age >= min_age);
             if !is_old {
                 continue;
+            }
+        }
+        // Skip staging directories currently held open by a live MEGA Pulse instance.
+        let lock_path = path.join(".lock");
+        if lock_path.exists() {
+            match open_staging_lock_exclusive(&lock_path) {
+                Ok(guard) => drop(guard),
+                Err(_) => continue,
             }
         }
         let _ = fs::remove_dir_all(&path);
@@ -680,7 +719,8 @@ pub fn launch_swap_helper(staged: &StagedUpdate, relaunch: bool) -> Result<()> {
                 format!(" Output: {tail}")
             };
             return Err(anyhow!(
-                "Update helper did not become ready within 15s. MEGA Pulse will remain open.{detail}"
+                "Update helper did not become ready within {}s. MEGA Pulse will remain open.{detail}",
+                helper_ready_timeout.as_secs()
             ));
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -823,17 +863,31 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
 
         let stale = root.join(format!("megapulse-update-{}", Uuid::new_v4().simple()));
+        let active_locked = root.join(format!("megapulse-update-{}", Uuid::new_v4().simple()));
         let wrong_len = root.join("megapulse-update-short");
         let unrelated = root.join("other-folder");
         fs::create_dir_all(&stale).unwrap();
+        fs::create_dir_all(&active_locked).unwrap();
         fs::create_dir_all(&wrong_len).unwrap();
         fs::create_dir_all(&unrelated).unwrap();
 
+        let held_lock = open_staging_lock_exclusive(&active_locked.join(".lock")).unwrap();
         cleanup_stale_staging_dirs_in(&root, Duration::ZERO);
 
-        assert!(!stale.exists(), "valid staging dir should be removed");
+        assert!(!stale.exists(), "unlocked stale staging dir should be removed");
+        assert!(
+            active_locked.exists(),
+            "staging dir locked by another instance must not be removed"
+        );
         assert!(wrong_len.exists(), "non-32-hex dir must not be touched");
         assert!(unrelated.exists(), "unrelated dir must not be touched");
+
+        drop(held_lock);
+        cleanup_stale_staging_dirs_in(&root, Duration::ZERO);
+        assert!(
+            !active_locked.exists(),
+            "previously locked dir should be removed once lock is released"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

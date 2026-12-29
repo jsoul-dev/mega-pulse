@@ -263,6 +263,7 @@ pub struct MegaManagerApp {
     // In-app auto-updater state
     pub update_state: UpdateUiState,
     pub update_restarting: bool,
+    pub quit_requested: bool,
     pub backup_busy: bool,
 
     // Native Windows system tray controller (active only when close_to_tray is enabled)
@@ -557,6 +558,7 @@ impl MegaManagerApp {
             win_task_seq: 1,
             update_state: UpdateUiState::Idle,
             update_restarting: false,
+            quit_requested: false,
             backup_busy: false,
             tray,
             toasts: Vec::new(),
@@ -575,6 +577,7 @@ impl MegaManagerApp {
         if self.tray.is_force_quit() {
             return true;
         }
+        self.quit_requested = true;
         if self.update_restarting {
             return false;
         }
@@ -936,11 +939,11 @@ impl MegaManagerApp {
                     cx.quit();
                 }
                 Err(err) => {
-                    if relaunch {
+                    if relaunch && !self.quit_requested {
                         self.update_restarting = false;
                         self.push_toast(ToastKind::Error, err, cx);
                     } else {
-                        // Never block a normal user quit if the silent update helper fails.
+                        // Never block a user quit if the update helper fails.
                         self.tray.prepare_quit();
                         cx.quit();
                     }

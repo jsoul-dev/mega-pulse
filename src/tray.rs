@@ -442,9 +442,8 @@ mod win32_tray {
                     (self.on_command)(TrayCommand::RefreshDue);
                 }
                 MENU_ID_QUIT => {
-                    self.force_quit.store(true, Ordering::SeqCst);
-                    self.visible_desired.store(false, Ordering::SeqCst);
-                    self.apply_visibility(hwnd, false);
+                    // Defer `force_quit` and tray teardown to `TrayController::prepare_quit()`
+                    // so `MegaManagerApp::prepare_exit_or_apply_update` can stage silent updates first.
                     (self.on_command)(TrayCommand::Quit);
                 }
                 _ => {}
