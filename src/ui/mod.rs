@@ -192,7 +192,10 @@ pub enum UiEvent {
         manual: bool,
         result: Result<StagedUpdate, String>,
     },
-    UpdateSwapPrepared(Result<(), String>),
+    UpdateSwapPrepared {
+        relaunch: bool,
+        result: Result<(), String>,
+    },
     PromptImportPassphrase {
         path: std::path::PathBuf,
         error: Option<String>,
@@ -368,6 +371,9 @@ impl MegaManagerApp {
             });
         }
 
+        // Clean up any leftover `%TEMP%\megapulse-update-*` staging directories from earlier sessions.
+        rt.spawn_blocking(updater::cleanup_stale_staging_dirs);
+
         // Silent startup + periodic (6h) update checker, respecting `check_updates_automatically`
         // and paused when `state.json` failed to load (fail-closed mode).
         {
@@ -500,10 +506,14 @@ impl MegaManagerApp {
             let _ = tray_tx.send(ev);
         });
         let tray_for_close = tray.clone();
-        window.on_window_should_close(cx, move |_, _| {
+        let app_weak_close = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
             if !tray_for_close.is_force_quit() && tray_for_close.is_close_to_tray_enabled() {
                 tray_for_close.hide_main_window();
-                false
+                return false;
+            }
+            if let Some(entity) = app_weak_close.upgrade() {
+                entity.update(cx, |app, cx| app.prepare_exit_or_apply_update(cx))
             } else {
                 tray_for_close.prepare_quit();
                 true
@@ -555,6 +565,40 @@ impl MegaManagerApp {
             pending_toast_dismissals: Vec::new(),
             megacmd_path_display,
         }
+    }
+
+    /// Handles an actual app quit (window close when Close-to-Tray is off, or tray Quit).
+    /// If a verified update is already staged (`ReadyToRestart`) and no refresh is running,
+    /// spawns the swap helper in `no-relaunch` mode and returns `false` so GPUI waits for the
+    /// pre-quit `helper-ready` handshake before exiting; returns `true` to quit immediately.
+    pub fn prepare_exit_or_apply_update(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tray.is_force_quit() {
+            return true;
+        }
+        if self.update_restarting {
+            return false;
+        }
+        if !self.is_busy {
+            if let UpdateUiState::ReadyToRestart(staged) = self.update_state.clone() {
+                self.update_restarting = true;
+                let tx = self.event_tx.clone();
+                self.rt.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        updater::launch_swap_helper(&staged, false).map_err(|e| e.to_string())
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Update helper task failed: {e}")));
+                    let _ = tx.send(UiEvent::UpdateSwapPrepared {
+                        relaunch: false,
+                        result: res,
+                    });
+                });
+                cx.notify();
+                return false;
+            }
+        }
+        self.tray.prepare_quit();
+        true
     }
 
     /// Pushes a bottom-right toast notification.
@@ -872,7 +916,7 @@ impl MegaManagerApp {
                     self.push_toast(
                         ToastKind::Success,
                         format!(
-                            "MEGA Pulse v{ver} downloaded & verified. Restart when ready (Settings → Software Updates)."
+                            "MEGA Pulse v{ver} downloaded & verified — click Restart & Install now, or it will install automatically when you quit."
                         ),
                         cx,
                     );
@@ -886,14 +930,20 @@ impl MegaManagerApp {
                     }
                 }
             },
-            UiEvent::UpdateSwapPrepared(res) => match res {
+            UiEvent::UpdateSwapPrepared { relaunch, result } => match result {
                 Ok(()) => {
                     self.tray.prepare_quit();
                     cx.quit();
                 }
                 Err(err) => {
-                    self.update_restarting = false;
-                    self.push_toast(ToastKind::Error, err, cx);
+                    if relaunch {
+                        self.update_restarting = false;
+                        self.push_toast(ToastKind::Error, err, cx);
+                    } else {
+                        // Never block a normal user quit if the silent update helper fails.
+                        self.tray.prepare_quit();
+                        cx.quit();
+                    }
                 }
             },
             UiEvent::PromptImportPassphrase { path, error } => {
@@ -936,8 +986,9 @@ impl MegaManagerApp {
                 }
             }
             UiEvent::TrayQuit => {
-                self.tray.prepare_quit();
-                cx.quit();
+                if self.prepare_exit_or_apply_update(cx) {
+                    cx.quit();
+                }
             }
             UiEvent::ToastSuccess(msg) => {
                 self.file_op_busy = false;

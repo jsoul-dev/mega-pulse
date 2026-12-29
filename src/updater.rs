@@ -455,6 +455,7 @@ $stageDir = $env:MEGAPULSE_STAGE_DIR
 $readyFile = $env:MEGAPULSE_READY_FILE
 $commitFile = $env:MEGAPULSE_COMMIT_FILE
 $newVer = $env:MEGAPULSE_VERSION
+$relaunch = $env:MEGAPULSE_RELAUNCH
 [System.IO.File]::WriteAllText($readyFile, [string]$PID)
 while (-not (Test-Path -LiteralPath $commitFile)) {
   if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {
@@ -491,9 +492,11 @@ if ($swapped) {
   if ($newVer -and (Test-Path -LiteralPath $uninstallKey)) {
     Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayVersion' -Value $newVer -ErrorAction SilentlyContinue
   }
-  $workDir = [System.IO.Path]::GetDirectoryName($target)
-  if ([System.IO.Path]::GetExtension($target).Equals('.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
-    try { Start-Process -FilePath $target -WorkingDirectory $workDir } catch {}
+  if ($relaunch -ne '0') {
+    $workDir = [System.IO.Path]::GetDirectoryName($target)
+    if ([System.IO.Path]::GetExtension($target).Equals('.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
+      try { Start-Process -FilePath $target -WorkingDirectory $workDir } catch {}
+    }
   }
 }
 Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -514,20 +517,71 @@ fn read_pipe_tail(pipe: Option<impl Read>) -> String {
         .collect()
 }
 
+/// Best-effort startup cleanup of stale `%TEMP%\megapulse-update-<32-hex>` staging directories
+/// left behind by aborted or interrupted update sessions. Never follows symlinks.
+pub fn cleanup_stale_staging_dirs() {
+    cleanup_stale_staging_dirs_in(&std::env::temp_dir(), Duration::from_secs(60));
+}
+
+fn cleanup_stale_staging_dirs_in(base_dir: &Path, min_age: Duration) {
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some(suffix) = name_str.strip_prefix("megapulse-update-") else {
+            continue;
+        };
+        if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        if !min_age.is_zero() {
+            let is_old = meta
+                .modified()
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age >= min_age);
+            if !is_old {
+                continue;
+            }
+        }
+        let _ = fs::remove_dir_all(&path);
+    }
+}
+
 /// Spawns a detached, hidden Windows swap helper (`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`),
 /// waits for its `helper-ready` handshake (keeping MEGA Pulse open with diagnostics if PowerShell
 /// fails to start), then writes the unique `commit-<nonce>` marker so the warm helper swaps
-/// `mega-pulse.exe` and relaunches sub-second as soon as MEGA Pulse exits.
+/// `mega-pulse.exe` as soon as MEGA Pulse exits.
+///
+/// When `relaunch` is `true`, the updated executable is started automatically after swapping.
+/// When `relaunch` is `false` (silent install-on-exit), the executable is swapped in place
+/// without reopening so the next user launch runs the new version.
 ///
 /// IMPORTANT: Never combine `CREATE_NO_WINDOW` (`0x0800_0000`) with `DETACHED_PROCESS`
 /// (`0x0000_0008`) — they are mutually exclusive in Win32 `CreateProcessW` and cause
 /// `powershell.exe` to exit silently with code 0 without executing the script.
 #[cfg(windows)]
-pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
+pub fn launch_swap_helper(staged: &StagedUpdate, relaunch: bool) -> Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const HELPER_READY_TIMEOUT: Duration = Duration::from_secs(15);
+    let helper_ready_timeout = if relaunch {
+        Duration::from_secs(15)
+    } else {
+        Duration::from_secs(6)
+    };
 
     let current_exe = std::env::current_exe().context("Could not determine current executable")?;
     verify_install_dir_writable(&current_exe)?;
@@ -572,6 +626,7 @@ pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
         .env("MEGAPULSE_READY_FILE", &ready_path)
         .env("MEGAPULSE_COMMIT_FILE", &commit_path)
         .env("MEGAPULSE_VERSION", &staged.version)
+        .env("MEGAPULSE_RELAUNCH", if relaunch { "1" } else { "0" })
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -593,7 +648,7 @@ pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
     };
 
     // Serein-style pre-quit handshake: wait until the helper confirms it is alive & waiting.
-    let deadline = Instant::now() + HELPER_READY_TIMEOUT;
+    let deadline = Instant::now() + helper_ready_timeout;
     loop {
         if ready_path.is_file() {
             fs::write(&commit_path, b"commit")
@@ -633,7 +688,7 @@ pub fn launch_swap_helper(staged: &StagedUpdate) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-pub fn launch_swap_helper(_staged: &StagedUpdate) -> Result<()> {
+pub fn launch_swap_helper(_staged: &StagedUpdate, _relaunch: bool) -> Result<()> {
     Err(anyhow!("In-app self-update is currently supported on Windows only."))
 }
 
@@ -706,9 +761,9 @@ mod tests {
         let stage_dir = root.join("stage");
         fs::create_dir_all(&stage_dir).unwrap();
 
-        let target = root.join("target.bin");
-        let staged = stage_dir.join("target.bin");
-        let backup = root.join("target.bin.old");
+        let target = root.join("target.exe");
+        let staged = stage_dir.join("target.exe");
+        let backup = root.join("target.exe.old");
         let ready_file = stage_dir.join("helper-ready");
         let commit_file = stage_dir.join("commit");
         let script_path = stage_dir.join("apply-update-test.ps1");
@@ -722,8 +777,8 @@ mod tests {
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
 
-        // Use current PID during handshake so the helper stays alive waiting on commit_file,
-        // or pre-write commit_file and verify helper-ready + swap with a non-existent PID.
+        // Use MEGAPULSE_RELAUNCH=0 with a .exe target to verify silent install-on-exit swaps
+        // the binary without attempting to execute the fake payload.
         let mut child = std::process::Command::new(ps_exe)
             .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
             .current_dir(std::env::temp_dir())
@@ -735,6 +790,7 @@ mod tests {
             .env("MEGAPULSE_READY_FILE", &ready_file)
             .env("MEGAPULSE_COMMIT_FILE", &commit_file)
             .env("MEGAPULSE_VERSION", "")
+            .env("MEGAPULSE_RELAUNCH", "0")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -757,6 +813,27 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"NEW_BINARY_PAYLOAD");
         assert!(!backup.exists(), "backup .old file should be removed");
         assert!(!stage_dir.exists(), "staging dir should be cleaned up");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_stale_staging_dirs_only_removes_matching_hex_dirs() {
+        let root = std::env::temp_dir().join(format!("megapulse-cleanup-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+
+        let stale = root.join(format!("megapulse-update-{}", Uuid::new_v4().simple()));
+        let wrong_len = root.join("megapulse-update-short");
+        let unrelated = root.join("other-folder");
+        fs::create_dir_all(&stale).unwrap();
+        fs::create_dir_all(&wrong_len).unwrap();
+        fs::create_dir_all(&unrelated).unwrap();
+
+        cleanup_stale_staging_dirs_in(&root, Duration::ZERO);
+
+        assert!(!stale.exists(), "valid staging dir should be removed");
+        assert!(wrong_len.exists(), "non-32-hex dir must not be touched");
+        assert!(unrelated.exists(), "unrelated dir must not be touched");
 
         let _ = fs::remove_dir_all(&root);
     }

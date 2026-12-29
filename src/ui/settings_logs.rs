@@ -994,8 +994,8 @@ impl MegaManagerApp {
                                             u.version
                                         ),
                                         UpdateUiState::ReadyToRestart(s) => format!(
-                                            "MEGA Pulse v{} verified. Click Restart & Install v{} for a seamless update.",
-                                            s.version, s.version
+                                            "MEGA Pulse v{} verified. Click Restart & Install now, or quit MEGA Pulse to install automatically.",
+                                            s.version
                                         ),
                                         UpdateUiState::Error(_) => format!(
                                             "Update check or verification against {} did not complete.",
@@ -1055,8 +1055,10 @@ impl MegaManagerApp {
                                                     app.rt.spawn(async move {
                                                         let res = tokio::task::spawn_blocking(
                                                             move || {
-                                                                updater::launch_swap_helper(&staged)
-                                                                    .map_err(|e| e.to_string())
+                                                                updater::launch_swap_helper(
+                                                                    &staged, true,
+                                                                )
+                                                                .map_err(|e| e.to_string())
                                                             },
                                                         )
                                                         .await
@@ -1065,8 +1067,12 @@ impl MegaManagerApp {
                                                                 "Update helper task failed: {e}"
                                                             ))
                                                         });
-                                                        let _ =
-                                                            tx.send(UiEvent::UpdateSwapPrepared(res));
+                                                        let _ = tx.send(
+                                                            UiEvent::UpdateSwapPrepared {
+                                                                relaunch: true,
+                                                                result: res,
+                                                            },
+                                                        );
                                                     });
                                                     cx.notify();
                                                 },
@@ -1230,7 +1236,7 @@ impl MegaManagerApp {
                                             .text_xs()
                                             .text_color(Palette::ink_muted())
                                             .child(if check_auto {
-                                                "Download and SHA-256 verify updates in the background. Restart when you are ready."
+                                                "Download and SHA-256 verify updates in the background. Click Restart & Install anytime, or quit to apply automatically."
                                             } else {
                                                 "Enable automatic update checks above to download updates in the background."
                                             }),
