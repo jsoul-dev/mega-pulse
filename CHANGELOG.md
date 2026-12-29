@@ -4,6 +4,11 @@ All notable changes to **MEGA Pulse** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.8] - 2026-12-29
+
+### Fixed
+- **Automatic Update Status Pill**: Automatic startup and periodic background update checks now transition the Settings badge to **`Up to date`** once verified (without popping a toast on every launch or overriding an in-flight download / staged update).
+
 ## [1.0.7] - 2026-12-29
 
 ### Fixed
