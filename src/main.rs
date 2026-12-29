@@ -21,6 +21,7 @@ use crate::state::StateStore;
 use clap::Parser;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[cfg(windows)]
 fn attach_parent_console_if_cli() {
@@ -73,7 +74,7 @@ fn main() -> ExitCode {
         .enable_all()
         .build()
     {
-        Ok(rt) => Arc::new(rt),
+        Ok(rt) => rt,
         Err(err) => {
             eprintln!("error: failed to initialize async runtime: {err}");
             return ExitCode::from(1);
@@ -88,10 +89,20 @@ fn main() -> ExitCode {
             &store,
             secrets.as_ref(),
         ));
+        rt.shutdown_timeout(Duration::from_millis(400));
         return ExitCode::from(code as u8);
     }
 
-    if let Err(err) = ui::run_gui(store, secrets, rt) {
+    // Pass only a `Handle` into the GPUI app so dropping `MegaManagerApp` inside Win32
+    // `WM_DESTROY` never invokes `Runtime::drop()` synchronously on the UI thread.
+    let gui_result = ui::run_gui(store, secrets, rt.handle().clone());
+
+    // Release the single-instance mutex before bounded runtime shutdown so relaunching
+    // MEGA Pulse (or an auto-update swap) is never blocked by parked blocking threads.
+    drop(_instance_guard);
+    rt.shutdown_timeout(Duration::from_millis(400));
+
+    if let Err(err) = gui_result {
         eprintln!("error: {err}");
         return ExitCode::from(1);
     }

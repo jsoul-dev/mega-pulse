@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use theme::Palette;
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle as RuntimeHandle;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -220,7 +220,7 @@ pub struct MegaManagerApp {
     pub state_load_error: Option<String>,
     pub store: StateStore,
     pub secrets: Arc<dyn SecretStore>,
-    pub rt: Arc<Runtime>,
+    pub rt: RuntimeHandle,
     pub mega_op_lock: Arc<tokio::sync::Mutex<()>>,
     pub event_tx: tokio::sync::mpsc::UnboundedSender<UiEvent>,
 
@@ -283,7 +283,7 @@ impl MegaManagerApp {
     fn new(
         store: StateStore,
         secrets: Arc<dyn SecretStore>,
-        rt: Arc<Runtime>,
+        rt: RuntimeHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1119,13 +1119,20 @@ impl RefreshCallbacks for EventCallbacks {
 pub fn run_gui(
     store: StateStore,
     secrets: Arc<dyn SecretStore>,
-    rt: Arc<Runtime>,
+    rt: RuntimeHandle,
 ) -> anyhow::Result<()> {
     let app = Application::new().with_assets(MegaAssets);
     app.run(move |cx| {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         theme::apply_app_theme(cx);
+
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
 
         let window_opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -1144,7 +1151,7 @@ pub fn run_gui(
 
         let store = store.clone();
         let secrets = Arc::clone(&secrets);
-        let rt = Arc::clone(&rt);
+        let rt = rt.clone();
 
         let _ = cx.open_window(window_opts, move |window, cx| {
             let view = cx.new(|cx| MegaManagerApp::new(store, secrets, rt, window, cx));
